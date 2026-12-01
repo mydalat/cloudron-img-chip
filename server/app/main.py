@@ -23,7 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import housekeeping
 from .config import MAX_MEGAPIXELS, VERSION, Resources, Settings, job_weight
@@ -38,6 +38,7 @@ from .views import folder_view, item_view
 log = logging.getLogger("img.api")
 
 NAME_MAX = 120
+BATCH_MAX = 500  # ids per rename/delete request; the interface sends larger selections in several requests
 PING_SECONDS = 15
 FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "HEIF": "heic", "AVIF": "avif"}
 
@@ -93,11 +94,11 @@ class RenameEntry(BaseModel):
 
 
 class RenameIn(BaseModel):
-    items: list[RenameEntry]
+    items: list[RenameEntry] = Field(max_length=BATCH_MAX)
 
 
 class DeleteIn(BaseModel):
-    ids: list[str]
+    ids: list[str] = Field(max_length=BATCH_MAX)
 
 
 def create_app(
@@ -358,6 +359,14 @@ def create_app(
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     def api_unknown(path: str) -> None:
         raise NOT_FOUND
+
+    @app.middleware("http")
+    async def fresh_index(request: Request, call_next: Callable[[Request], Any]) -> Response:
+        # index.html names the hashed asset files of one build: never serve a stale copy after an update.
+        response = await call_next(request)
+        if request.url.path in ("/", "/index.html"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     web = Path(__import__("os").environ.get("WEB_DIR", "/app/code/web"))
     if web.is_dir():

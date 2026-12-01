@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,8 +32,25 @@ class Result:
     signals: list[str]
 
 
+def exit_with_parent(interval: float = 1.0) -> None:
+    """Stop this worker when the process that started it is gone (killed app, dev server or test run).
+
+    Without it, a worker whose parent died is adopted by PID 1 and keeps its loaded model (about 0.5 GB) for ever.
+    """
+    parent = os.getppid()
+
+    def watch() -> None:
+        while True:
+            time.sleep(interval)
+            if os.getppid() != parent:
+                os._exit(0)
+
+    threading.Thread(target=watch, name="exit-with-parent", daemon=True).start()
+
+
 def init_worker(threads: int) -> None:
     """Worker initializer: thread counts must be set before onnxruntime and OpenCV load."""
+    exit_with_parent()
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[var] = str(threads)
     import cv2
@@ -66,7 +85,7 @@ def metadata_signals(path: Path) -> list[str]:
 
 def process(source: str, workdir: str, source_ext: str) -> Result:
     import remove_ai_watermarks as raiw
-    from PIL import Image
+    from PIL import Image, ImageOps
     from remove_ai_watermarks.metadata import strip_and_verify
 
     src, work = Path(source), Path(workdir)
@@ -83,7 +102,8 @@ def process(source: str, workdir: str, source_ext: str) -> Result:
     signals += [label for label in report.labels if label not in signals]
     mid.unlink(missing_ok=True)
 
-    with Image.open(final) as img:
+    with Image.open(final) as raw:
+        img = ImageOps.exif_transpose(raw)  # phone photos: size and thumbnail as the picture is viewed
         width, height = img.size
         img.thumbnail((THUMB_PX, THUMB_PX))
         img.convert("RGBA" if "A" in img.getbands() else "RGB").save(thumb, "WEBP", quality=80, method=4)

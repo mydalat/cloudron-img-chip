@@ -42,6 +42,20 @@ def default_executor(slots: int, threads: int) -> ProcessPoolExecutor:
     )
 
 
+def stop_executor(ex: Executor) -> None:
+    """Shut a pool down and end its worker processes now; shutdown(wait=False) alone leaves them running."""
+    procs = list((getattr(ex, "_processes", None) or {}).values())  # ProcessPoolExecutor's workers; none for threads
+    for proc in procs:
+        with contextlib.suppress(Exception):
+            proc.terminate()
+    ex.shutdown(wait=False, cancel_futures=True)
+    for proc in procs:
+        with contextlib.suppress(Exception):
+            proc.join(3)
+            if proc.is_alive():
+                proc.kill()
+
+
 class _UploadFailed(Exception):
     pass
 
@@ -113,7 +127,7 @@ class JobQueue:
         for task in list(self.running.values()):
             task.cancel()
         await asyncio.gather(*self.running.values(), return_exceptions=True)
-        self.executor.shutdown(wait=False, cancel_futures=True)
+        stop_executor(self.executor)
 
     # internals
     def _publish_job(self, job_id: str) -> None:
@@ -125,10 +139,9 @@ class JobQueue:
         if self.executor is not broken:
             return
         if kill:
-            for proc in list(getattr(broken, "_processes", {}).values()):
-                with contextlib.suppress(Exception):
-                    proc.kill()
-        broken.shutdown(wait=False, cancel_futures=True)
+            stop_executor(broken)
+        else:
+            broken.shutdown(wait=False, cancel_futures=True)
         self.executor = self.executor_factory()
 
     async def _process(self, job: dict[str, Any], source: Path, work: Path) -> processor.Result:
