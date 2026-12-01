@@ -197,7 +197,12 @@ export default function App() {
       toast(`Bỏ qua ${skipped.length} ảnh đã có trong thư mục`, 'wink');
       changeNotes(prev => skipped.reduce((list, f) => forget(list, group.folder_id, f.name), prev));
     }
-    if (send.length) enqueue(group.folder_id, send);
+    if (send.length) {
+      enqueue(group.folder_id, send);
+      // Show where the images go, with their progress.
+      setTab('folders');
+      setOpenId(group.folder_id);
+    }
   }
 
   const retry = (job, files) => enqueue(job.folder_id, files, job);
@@ -252,10 +257,11 @@ const TAB = (() => {
 
 function UnsentNotice({ unsent, maybe, folders, loaded, onPick, onDismiss }) {
   const exists = id => !loaded || folders.some(f => f.id === id); // hide the button only once the folder is known to be gone
-  const list = g => `«${g.folder_name || 'Thư mục'}»: ${g.names.slice(0, 5).join(', ')}${g.names.length > 5 ? `, và ${g.names.length - 5} ảnh khác` : ''}`;
+  // Every name is listed (the list scrolls when long), so none is lost from view.
+  const list = g => `«${g.folder_name || 'Thư mục'}» (${g.names.length} ảnh): ${g.names.join(', ')}`;
   const groupRow = g => (
     <div key={g.folder_id} className="unsent-group">
-      <span className="tmeta">{list(g)}</span>
+      <span className="tmeta unsent-names">{list(g)}</span>
       {exists(g.folder_id) && <label className="btn primary press retry-file">Tải lại ảnh<input type="file" accept="image/*" multiple
         aria-label={`Tải lại ảnh vào «${g.folder_name}»`} onChange={e => { onPick(g, Array.from(e.target.files)); e.target.value = ''; }} /></label>}
     </div>
