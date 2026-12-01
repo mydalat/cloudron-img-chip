@@ -162,6 +162,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 }
 .check { position: absolute; top: 10px; left: 10px; width: 26px; height: 26px; opacity: 0; transition: opacity 160ms ease; }
 .check.on, .thumb-card:focus-within .check { opacity: 1; }
+@media (hover: none), (pointer: coarse) { .check:not(.on):not(:focus-within) { pointer-events: none; } }
 @media (hover: hover) and (pointer: fine) { .thumb-card:hover .check { opacity: 1; } }
 .check input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 .check span { position: absolute; inset: 0; border-radius: 9px; background: rgba(255,255,255,.95); border: 1.5px solid rgba(17,24,39,.25); pointer-events: none; }
@@ -236,12 +237,13 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .qpct { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--muted); font-size: 14px; }
 
 /* Lớp phủ, modal, xem ảnh */
-.overlay { margin: 0; border: 0; width: 100%; height: 100%; max-width: none; max-height: none; color: inherit; position: fixed; inset: 0; z-index: 40; background: rgba(20,28,40,.38); backdrop-filter: blur(4px); display: grid; place-items: center; padding: 16px; animation: fade var(--dur-fast) var(--ease-out); }
+.overlay { margin: 0; border: 0; width: 100%; height: 100%; max-width: none; max-height: none; color: inherit; position: fixed; inset: 0; z-index: 40; background: rgba(20,28,40,.38); backdrop-filter: blur(4px); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 16px; animation: fade var(--dur-fast) var(--ease-out); }
 .overlay::backdrop { background: transparent; }
 .overlay.closing { opacity: 0; transition: opacity 150ms var(--ease-out); }
 .overlay.closing .modal, .overlay.closing .lightbox { transform: scale(0.97); transition: transform 150ms var(--ease-out); }
 .modal { width: min(400px, 100%); background: #fff; border-radius: 26px; padding: 24px; display: flex; flex-direction: column; align-items: center; text-align: center; box-shadow: 0 30px 80px rgba(0,0,0,.2); animation: modal 220ms var(--ease-out); }
 .modal img { border-radius: 22px; background: var(--tile); }
+.modal h2, .modal p { max-width: 100%; overflow-wrap: anywhere; }
 .modal input { width: 100%; height: 44px; margin-top: 12px; border-radius: 12px; border: 1px solid var(--line); padding: 0 12px; outline: none; }
 .modal input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(43,108,243,.12); }
 .modal-actions { display: flex; gap: 8px; margin-top: 18px; width: 100%; }
@@ -291,10 +293,6 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   .btn { height: 48px; }
   .icon-btn { width: 40px; height: 40px; }
   .icon-btn::after { content: ""; position: absolute; inset: -2px; }
-  .btn, .seg-btn, .brand, .menu button, .check-all { min-width: 44px; min-height: 44px; }
-  .check { width: 44px; height: 44px; left: 2px; top: 2px; }
-  .check span { inset: 9px; }
-  .thumb-list .check { margin-top: -22px; left: 0; }
   .new input, .modal input { font-size: 16px; }
   .crumbs > div { min-width: 0; }
   .tmeta { font-size: 12px; }
@@ -302,6 +300,14 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   .bulk-bar.show { transform: none; }
   .bulk-bar .btn { width: 48px; padding: 0; justify-content: center; }
   .lightbox { border-radius: 20px; }
+}
+
+/* Vùng chạm tối thiểu 44 px cho mọi màn cảm ứng (điện thoại và máy tính bảng) */
+@media (max-width: 720px), (pointer: coarse) {
+  .btn, .seg-btn, .brand, .menu button, .check-all { min-width: 44px; min-height: 44px; }
+  .check { width: 44px; height: 44px; left: 2px; top: 2px; }
+  .check span { inset: 9px; }
+  .thumb-list .check { margin-top: -22px; left: 0; }
 }
 
 /* Giảm chuyển động: ít hơn và nhẹ hơn, không phải tắt hết. Giữ mờ dần và màu, bỏ mọi dịch chuyển. */
