@@ -9,12 +9,9 @@ on:
 permissions:
   contents: read
 
-# Builds of one branch run one at a time. GitHub keeps only one waiting run per group and cancels the waiting one it
-# replaces, so a release commit ("chore: release …") gets a group of its own and is never cancelled while it waits.
-# Version tags cannot race either way: only the commit that changes the manifest version pushes one (see Push to GHCR).
-concurrency:
-  group: "build-${{ github.ref }}-${{ startsWith(github.event.head_commit.message, 'chore: release') && github.sha || 'line' }}"
-  cancel-in-progress: false
+# No concurrency group: GitHub cancels a waiting run when a newer one joins its group, which could drop a release
+# build. Version tags need no lock: only the run whose pushed range changes the manifest version publishes one
+# (test/version-tag.sh), and consecutive pushes cover separate ranges.
 
 env:
   GITLEAKS_VERSION: 8.30.1
@@ -118,12 +115,12 @@ jobs:
           img="ghcr.io/${{ github.repository }}"
           ver="$(jq -r .version CloudronManifest.json)"
           sha="${GITHUB_SHA::7}"
-          # The version tag comes only from the commit that changes the manifest version (the release commit), and is never
-          # moved once published. Every other commit pushes <version>-<sha> only.
+          # The version tag comes only from the push that changes the manifest version, and is never moved once
+          # published. Every other push gets <version>-<sha> only.
           tags="${ver}-${sha}"
-          prev="$(git show HEAD^:CloudronManifest.json 2>/dev/null | jq -r .version || true)"
-          if [[ "${prev}" == "${ver}" && "${GITHUB_REF}" != refs/tags/v* ]]; then
-            echo "${ver} was not bumped by this commit; pushing ${ver}-${sha} only"
+          decision="$(test/version-tag.sh "${{ github.event.before }}" HEAD)"
+          if [[ "${decision}" == skip* && "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo "${ver} was not changed by this push; pushing ${ver}-${sha} only"
           elif inspect="$(docker manifest inspect "${img}:${ver}" 2>&1)"; then
             echo "${ver} is already published; pushing ${ver}-${sha} only"
           elif grep -qiE 'manifest unknown|not found' <<<"${inspect}"; then
