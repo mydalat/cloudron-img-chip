@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { request } from './api.js';
+import { request, subscribe } from './api.js';
 
 // Each snapshot belongs to one opened folder. Invalidate in-flight reads when a
 // newer event arrives so old queue positions or finished jobs cannot reappear.
@@ -16,7 +16,6 @@ export function useLibrary(folderId, toast) {
     const read = path => request(path, 'GET', undefined, controller.signal);
     let pending = false;
     let version = 0;
-    let poll;
     let lastError = '';
     async function sync() {
       version++;
@@ -43,37 +42,33 @@ export function useLibrary(folderId, toast) {
       } while (!controller.signal.aborted && started !== version);
       pending = false;
     }
-    const events = new EventSource('/api/events');
-    events.onopen = () => { clearInterval(poll); poll = undefined; sync(); };
-    events.onerror = () => {
-      if (!poll) poll = setInterval(() => { if (!pending) sync(); }, 2000);
-    };
-    events.addEventListener('job', event => {
-      const job = JSON.parse(event.data);
-      if (job.status === 'done') {
-        setData(prev => ({ ...prev, jobs: prev.jobs.filter(j => j.id !== job.id) }));
+    const unsubscribe = subscribe({
+      connected: sync,
+      poll: () => { if (!pending) sync(); },
+      job(job) {
+        if (job.status === 'done') {
+          setData(prev => ({ ...prev, jobs: prev.jobs.filter(j => j.id !== job.id) }));
+          sync();
+          return;
+        }
+        setData(prev => ({ ...prev, jobs: [job, ...prev.jobs.filter(j => j.id !== job.id)] }));
+        if (pending) version++;
+      },
+      item(item) {
+        setData(prev => {
+          if (prev.folderId !== item.folder_id) return prev;
+          return { ...prev, items: [item, ...prev.items.filter(it => it.id !== item.id)] };
+        });
         sync();
-        return;
-      }
-      setData(prev => ({ ...prev, jobs: [job, ...prev.jobs.filter(j => j.id !== job.id)] }));
-      if (pending) version++;
-    });
-    events.addEventListener('item', event => {
-      const item = JSON.parse(event.data);
-      setData(prev => {
-        if (prev.folderId !== item.folder_id) return prev;
-        return { ...prev, items: [item, ...prev.items.filter(it => it.id !== item.id)] };
-      });
-      sync();
-    });
-    events.addEventListener('status', event => {
-      const status = JSON.parse(event.data);
-      setData(prev => ({ ...prev, status }));
-      sync();
+      },
+      status(status) {
+        setData(prev => ({ ...prev, status }));
+        sync();
+      },
     });
     syncRef.current = sync;
     sync();
-    return () => { syncRef.current = null; controller.abort(); clearInterval(poll); events.close(); };
+    return () => { syncRef.current = null; controller.abort(); unsubscribe(); };
   }, [folderId, toast]);
 
   return { ...data, error, refresh, accept };

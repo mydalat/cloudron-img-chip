@@ -90,6 +90,9 @@ export default function App() {
     }
   }
 
+  const retry = (job, files) => enqueue(job.folder_id, files, job);
+  const dismiss = job => clearError(job).catch(report);
+
   return (
     <div className="stage">
       <div className="shell">
@@ -109,11 +112,10 @@ export default function App() {
           ) : library.error ? (
             <div><Empty face="dizzy" title="Chưa tải được dữ liệu" text={library.error} /><button className="btn press" onClick={refresh}>Tải lại</button></div>
           ) : tab === 'queue' ? (
-            <QueueView jobs={jobs} folders={folders} onRetry={(job, files) => enqueue(job.folder_id, files, job)}
-              onClear={job => clearError(job).catch(report)} />
+            <QueueView jobs={jobs} folders={folders} onRetry={retry} onClear={dismiss} />
           ) : openFolder ? (
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
-              loading={library.folderId !== openId} jobs={jobs.filter(j => j.folder_id === openId)}
+              loading={library.folderId !== openId} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
               onBack={() => setOpenId(null)} onUpload={files => enqueue(openId, files)} refresh={refresh} toast={toast} />
           ) : (
             <FoldersView booting={booting} folders={folders} jobs={jobs} onOpen={setOpenId} onCreate={createFolder} usedFaces={folders.map((f) => f.face)} />
@@ -192,7 +194,7 @@ function NewFolderCard({ onDone, used }) {
   );
 }
 
-function FolderView({ folder, jobs, onBack, onUpload, loading, refresh, toast }) {
+function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, refresh, toast }) {
   const [view, setView] = useState(() => localStorage.getItem('view') || 'grid');
   const [selecting, setSelecting] = useState(false);
   const [sel, setSel] = useState(() => new Set());
@@ -285,7 +287,7 @@ function FolderView({ folder, jobs, onBack, onUpload, loading, refresh, toast })
       ) : (
         <div className={view === 'grid' ? 'thumb-grid' : 'thumb-list'}>
           {[...jobs.map((j) => ({ k: Date.parse(j.created_at), j })), ...folder.items.map((it) => ({ k: Date.parse(it.created_at), it }))]
-            .sort((a, b) => b.k - a.k).map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} /> : (
+            .sort((a, b) => b.k - a.k).map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} onRetry={onRetry} onClear={onClear} /> : (
             <ThumbCard key={it.id} item={it} i={i} selecting={selecting} checked={sel.has(it.id)}
               onClick={() => (selecting ? toggle(it.id) : setPreview(it))} onCheck={() => { setSelecting(true); toggle(it.id); }}
               onDownload={() => download([it])} onRename={() => setModal({ type: 'rename', items: [it] })} onDelete={() => setModal({ type: 'delete', items: [it] })} />
@@ -376,7 +378,7 @@ const STAGE = {
   error: { art: 'f-dizzy', text: 'Lỗi' },
 };
 
-function JobCard({ job }) {
+function JobCard({ job, onRetry, onClear }) {
   const st = STAGE[job.status];
   return (
     <div className={'thumb-card job ' + job.status}>
@@ -386,8 +388,18 @@ function JobCard({ job }) {
       <div className="thumb-info">
         <div className="tname">{job.name}</div>
         <div className="tmeta">{jobLabel(job)}</div>
-        <Bar job={job} />
+        {job.status === 'error' ? <ErrorActions job={job} onRetry={onRetry} onClear={onClear} /> : <Bar job={job} />}
       </div>
+    </div>
+  );
+}
+
+function ErrorActions({ job, onRetry, onClear }) {
+  return (
+    <div className="retry-actions">
+      <label className="btn press retry-file">Tải lại ảnh<input aria-label="Tải lại ảnh" type="file" accept="image/*"
+        onChange={e => { onRetry(job, e.target.files); e.target.value = ''; }} /></label>
+      <button className="icon-btn danger press" aria-label="Xoá mục lỗi" onClick={() => onClear(job)}><TrashIcon /></button>
     </div>
   );
 }
@@ -431,11 +443,7 @@ function QueueView({ jobs, folders, onRetry, onClear }) {
                   <div className="tmeta">{jobLabel(j)} · {name(j.folder_id)} · {fmtBytes(j.size)}</div>
                   <Bar job={j} />
                 </div>
-                {j.status === 'error' ? <div className="retry-actions">
-                  <label className="btn press retry-file">Tải lại ảnh<input aria-label="Tải lại ảnh" type="file" accept="image/*"
-                    onChange={e => { onRetry(j, e.target.files); e.target.value = ''; }} /></label>
-                  <button className="icon-btn danger press" aria-label="Xoá mục lỗi" onClick={() => onClear(j)}><TrashIcon /></button>
-                </div> : j.local && <span className="qpct">{Math.round(j.progress * 100)}%</span>}
+                {j.status === 'error' ? <ErrorActions job={j} onRetry={onRetry} onClear={onClear} /> : j.local && <span className="qpct">{Math.round(j.progress * 100)}%</span>}
               </li>
             );
           })}

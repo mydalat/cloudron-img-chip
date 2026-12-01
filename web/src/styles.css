@@ -331,6 +331,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .indeterminate span { width: 40%; animation: transfer 1.2s ease-in-out infinite alternate; }
 @keyframes transfer { from { transform: translateX(0); } to { transform: translateX(150%); } }
 .retry-actions { display: flex; align-items: center; gap: 6px; }
+.thumb-info .retry-actions { flex-wrap: wrap; margin-top: 8px; }
 .retry-file { position: relative; overflow: hidden; }
 .retry-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
 .retry-file:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }

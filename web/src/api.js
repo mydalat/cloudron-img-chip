@@ -48,3 +48,29 @@ export function upload(folderId, file, progress) {
     xhr.send(form);
   });
 }
+
+export function subscribe({ connected, poll, job, item, status }) {
+  let stream;
+  let fallback;
+  function connect() {
+    stream = new EventSource('/api/events');
+    for (const [type, handler] of Object.entries({ job, item, status })) {
+      stream.addEventListener(type, event => handler(JSON.parse(event.data)));
+    }
+    stream.onopen = () => {
+      clearInterval(fallback);
+      fallback = undefined;
+      connected();
+    };
+    stream.onerror = () => {
+      if (fallback) return;
+      fallback = setInterval(() => {
+        poll();
+        // CONNECTING retries natively. A terminal HTTP response leaves it CLOSED.
+        if (stream.readyState === EventSource.CLOSED) connect();
+      }, 2000);
+    };
+  }
+  connect();
+  return () => { clearInterval(fallback); stream.close(); };
+}
