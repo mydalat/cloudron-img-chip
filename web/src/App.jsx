@@ -411,6 +411,25 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
   const selected = folder.items.filter((i) => sel.has(i.id));
   const exitSelect = () => { setSelecting(false); setSel(new Set()); };
 
+  // Images renamed or deleted elsewhere (another tab, another person) arrive as events and change folder.items.
+  // Follow them here: drop vanished images from the selection, show a new name in the open preview, and close a
+  // preview or dialog whose image is gone. Images this tab is deleting itself close without a notice.
+  const deleting = useRef(new Set());
+  useEffect(() => {
+    if (loading) return;
+    const ids = new Set(folder.items.map(it => it.id));
+    const elsewhere = it => !ids.has(it.id) && !deleting.current.has(it.id);
+    setSel(s => ([...s].every(id => ids.has(id)) ? s : new Set([...s].filter(id => ids.has(id)))));
+    let notice = false;
+    if (preview) {
+      const now = folder.items.find(it => it.id === preview.id);
+      if (now && now.name !== preview.name) setPreview(now);
+      if (!now) { setPreview(null); notice ||= elsewhere(preview); }
+    }
+    if (modal?.items?.some(elsewhere)) { setModal(null); notice = true; }
+    if (notice) toast('Ảnh này vừa bị xoá ở nơi khác', 'dizzy');
+  }, [folder.items, loading]);
+
   const download = async (items) => {
     for (const it of items) {
       const a = document.createElement('a');
@@ -422,6 +441,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
   };
   async function remove(ids) {
     setModal(null);
+    for (const id of ids) deleting.current.add(id);
     try {
       const deleted = [];
       for (let i = 0; i < ids.length; i += BATCH) deleted.push(...(await request('items/delete', 'POST', { ids: ids.slice(i, i + BATCH) })).deleted);

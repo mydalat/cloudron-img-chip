@@ -1,0 +1,31 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { applyDeleted, applyRenamed } from './library-events.js';
+
+const item = (id, name, folder_id = 'f1') => ({ id, name, folder_id });
+const base = { folderId: 'f1', items: [item('a', 'a.png'), item('b', 'b.png')], jobs: [], folders: [] };
+
+test('a rename in the open folder changes the name in place and keeps the order', () => {
+  const next = applyRenamed(base, { folder_id: 'f1', items: [item('b', 'mới.png')] });
+  assert.deepEqual(next.items.map(it => [it.id, it.name]), [['a', 'a.png'], ['b', 'mới.png']]);
+});
+
+test('a rename already applied, or in another folder, returns the same snapshot', () => {
+  const once = applyRenamed(base, { folder_id: 'f1', items: [item('b', 'mới.png')] });
+  assert.equal(applyRenamed(once, { folder_id: 'f1', items: [item('b', 'mới.png')] }), once);
+  assert.equal(applyRenamed(base, { folder_id: 'f2', items: [item('b', 'x.png', 'f2')] }), base);
+  assert.equal(applyRenamed(base, { folder_id: 'f1', items: [item('z', 'z.png')] }), base);
+});
+
+test('a delete removes the images and any finished job still holding their card', () => {
+  const data = { ...base, jobs: [{ id: 'j1', item_id: 'b', status: 'done' }, { id: 'j2', item_id: null, status: 'queued' }] };
+  const next = applyDeleted(data, { folder_id: 'f1', ids: ['b'] });
+  assert.deepEqual(next.items.map(it => it.id), ['a']);
+  assert.deepEqual(next.jobs.map(j => j.id), ['j2']);
+});
+
+test('a delete already applied, or in another folder, returns the same snapshot', () => {
+  const once = applyDeleted(base, { folder_id: 'f1', ids: ['a'] });
+  assert.equal(applyDeleted(once, { folder_id: 'f1', ids: ['a'] }), once);
+  assert.equal(applyDeleted(base, { folder_id: 'f2', ids: ['a'] }), base);
+});

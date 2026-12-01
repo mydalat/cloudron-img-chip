@@ -206,15 +206,22 @@ def create_app(
     def list_folders() -> dict[str, Any]:
         return {"folders": [folder_view(f) for f in state["db"].list_folders()]}
 
+    # Mutations other tabs must see: the blocking work (SQLite, S3) runs in a thread, the event is published on the loop
+    # afterwards (Broker.publish is not thread-safe).
     @app.post("/api/folders", status_code=201, dependencies=mutating)
-    def create_folder(body: FolderIn) -> dict[str, Any]:
+    async def create_folder(body: FolderIn) -> dict[str, Any]:
         name = valid_name(body.name)
         db: Database = state["db"]
-        try:
-            folder = db.create_folder(name, face_for(name, db.used_faces()))
-        except sqlite3.IntegrityError:
-            raise ApiError(409, "name_taken", f"Đã có thư mục «{name}».") from None
-        return folder_view(folder)
+
+        def create() -> dict[str, Any]:
+            try:
+                return folder_view(db.create_folder(name, face_for(name, db.used_faces())))
+            except sqlite3.IntegrityError:
+                raise ApiError(409, "name_taken", f"Đã có thư mục «{name}».") from None
+
+        view = await asyncio.to_thread(create)
+        state["broker"].publish("folder", view)
+        return view
 
     @app.get("/api/folders/{folder_id}/items")
     def list_items(folder_id: str) -> dict[str, Any]:
@@ -305,35 +312,54 @@ def create_app(
         state["db"].delete_job(job_id)
         return Response(status_code=204)
 
+    def by_folder(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            groups.setdefault(row["folder_id"], []).append(row)
+        return groups
+
     @app.post("/api/items/rename", dependencies=mutating)
-    def rename_items(body: RenameIn) -> dict[str, Any]:
+    async def rename_items(body: RenameIn) -> dict[str, Any]:
         names = {e.id: valid_name(e.name) for e in body.items}
-        items = items_or_404(list(names))
-        st, db = storage(), state["db"]
-        for item in items:
-            folder = db.get_folder(item["folder_id"]) or {"name": ""}
-            try:
-                st.set_name(item["s3_key"], names[item["id"]], folder["name"])
-            except Exception as exc:  # noqa: BLE001 - the index is the source of the shown name; S3 metadata is the backup
-                log.warning("item %s: name metadata not updated: %s", item["id"], type(exc).__name__)
-            db.rename_item(item["id"], names[item["id"]])
-        return {"items": [item_view(i) for i in db.get_items(list(names))]}
+
+        def rename() -> list[dict[str, Any]]:
+            items = items_or_404(list(names))
+            st, db = storage(), state["db"]
+            for item in items:
+                folder = db.get_folder(item["folder_id"]) or {"name": ""}
+                try:
+                    st.set_name(item["s3_key"], names[item["id"]], folder["name"])
+                except Exception as exc:  # noqa: BLE001 - the index is the source of the shown name; S3 metadata is the backup
+                    log.warning("item %s: name metadata not updated: %s", item["id"], type(exc).__name__)
+                db.rename_item(item["id"], names[item["id"]])
+            return [item_view(i) for i in db.get_items(list(names))]
+
+        views = await asyncio.to_thread(rename)
+        for folder_id, group in by_folder(views).items():
+            state["broker"].publish("items_renamed", {"folder_id": folder_id, "items": group})
+        return {"items": views}
 
     @app.post("/api/items/delete", dependencies=mutating)
-    def delete_items(body: DeleteIn) -> dict[str, Any]:
-        items = items_or_404(body.ids)
-        st, db = storage(), state["db"]
-        deleted = []
-        for item in items:
-            try:
-                st.delete(item["s3_key"])
-                st.delete(item["thumb_key"])
-            except Exception as exc:  # noqa: BLE001 - keep the row so the user can retry
-                log.warning("item %s: delete failed: %s", item["id"], type(exc).__name__)
-                continue
-            db.delete_item(item["id"])
-            deleted.append(item["id"])
-        return {"deleted": deleted}
+    async def delete_items(body: DeleteIn) -> dict[str, Any]:
+        def delete() -> list[dict[str, Any]]:
+            items = items_or_404(body.ids)
+            st, db = storage(), state["db"]
+            deleted = []
+            for item in items:
+                try:
+                    st.delete(item["s3_key"])
+                    st.delete(item["thumb_key"])
+                except Exception as exc:  # noqa: BLE001 - keep the row so the user can retry
+                    log.warning("item %s: delete failed: %s", item["id"], type(exc).__name__)
+                    continue
+                db.delete_item(item["id"])
+                deleted.append(item)
+            return deleted
+
+        deleted = await asyncio.to_thread(delete)
+        for folder_id, group in by_folder(deleted).items():
+            state["broker"].publish("items_deleted", {"folder_id": folder_id, "ids": [i["id"] for i in group]})
+        return {"deleted": [i["id"] for i in deleted]}
 
     def redirect(url: str, cache: bool) -> RedirectResponse:
         headers = {"Cache-Control": "private, max-age=300"} if cache else {"Cache-Control": "no-store"}

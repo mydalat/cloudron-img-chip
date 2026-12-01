@@ -57,12 +57,12 @@ export function upload(folderId, file, progress, maxBytes, clientUploadId) {
   });
 }
 
-export function subscribe({ connected, poll, job, item, status }) {
+export function subscribe({ connected, poll, ...events }) {
   let stream;
   let fallback;
   function connect() {
     stream = new EventSource('/api/events');
-    for (const [type, handler] of Object.entries({ job, item, status })) {
+    for (const [type, handler] of Object.entries(events)) {
       stream.addEventListener(type, event => handler(JSON.parse(event.data)));
     }
     stream.onopen = () => {
