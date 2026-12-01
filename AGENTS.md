@@ -54,6 +54,9 @@ nội bộ nào được vào repo, image, CI hay log.
 
 1. Một commit `chore: release X.Y.Z` nâng `version` trong `CloudronManifest.json`, `VERSION` trong `server/app/config.py` (test giữ hai
    số khớp nhau) và thêm mục đầu `CHANGELOG`.
+   Từ bản 0.2.7, mục `CHANGELOG` của mỗi bản viết **tiếng Việt, câu đầy đủ**, vì Cloudron hiện nguyên đoạn này trong hộp «Update» cho người
+   bấm cập nhật. Kể cho nhân viên thấy bản đó sửa lỗi gì và tối ưu gì (giao diện, chuyển động, tốc độ, xử lý ảnh, hàng chờ…). Dòng CI hay
+   thay đổi kỹ thuật thuần gom ngắn ở cuối mục. Không sửa mục của các bản cũ.
 2. Push `main`. CI chạy đủ cổng rồi đẩy `ghcr.io/mydalat/cloudron-img-chip:X.Y.Z-<sha>`. Tag `X.Y.Z` chỉ do lượt push làm đổi phiên bản
    đẩy (`test/version-tag.sh` so với `github.event.before`), và không bao giờ bị dời. Digest in ở Summary của lượt CI.
 3. Ghi bản mới vào `CloudronVersions.json` bằng CLI, không viết tay:
