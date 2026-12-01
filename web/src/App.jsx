@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
 import { liveTabs, openTab } from './tab.js';
-import { BEAT_MS, beat, byFolder, forget, idsToCheck, tidy, tidyList, newUploadId, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
+import { BEAT_MS, beat, byFolder, forget, IDS_PER_REQUEST, idsToCheck, tidy, tidyList, newUploadId, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
 import { useLibrary } from './use-library.js';
 
 const MAX_UPLOADS = 3;
@@ -204,10 +204,11 @@ export default function App() {
   // Ask the server which of the recorded uploads it has (by upload id, any status). Sending and "maybe" files are
   // checked every time new ones are taken over.
   const checked = useRef(new Set());
+  const [recheck, setRecheck] = useState(0);
   const knownIds = async ids => {
     const found = new Set();
-    for (let i = 0; i < ids.length; i += 500) {
-      const { jobs } = await request('jobs?client_upload_id=' + ids.slice(i, i + 500).map(encodeURIComponent).join(','));
+    for (let i = 0; i < ids.length; i += IDS_PER_REQUEST) {
+      const { jobs } = await request('jobs?client_upload_id=' + ids.slice(i, i + IDS_PER_REQUEST).map(encodeURIComponent).join(','));
       for (const j of jobs) found.add(j.client_upload_id);
     }
     return found;
@@ -217,19 +218,24 @@ export default function App() {
     const legacy = notes.some(e => e.state === 'sending' && !e.id);
     if (booting || (!ids.length && !legacy)) return;
     for (const id of ids) checked.current.add(id);
+    const asked = new Set(ids); // only these are judged by the answer
     (async () => {
       let found = null;
       try { if (status?.s3_configured) found = await knownIds(ids); } catch { found = null; }
-      changeNotes(prev => tidy(reconcile(prev, found, folders.map(f => f.id))));
+      if (!found && ids.length) {
+        // No answer: these stay "maybe" and are asked again a little later.
+        setTimeout(() => { for (const id of ids) checked.current.delete(id); setRecheck(n => n + 1); }, 15000);
+      }
+      changeNotes(prev => tidy(reconcile(prev, found, folders.map(f => f.id), asked)));
     })();
-  }, [booting, notes, status, folders]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [booting, notes, status, folders, recheck]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Picking files again from the notice skips those already in the folder since the visit that was left.
   async function pickAgain(group, files) {
     let found;
     // Every recorded file of the folder counts, the arrived ones included: picking the whole selection again skips them.
     const entries = notes.filter(e => e.folder_id === group.folder_id);
-    try { found = await knownIds(entries.map(e => e.id).filter(Boolean)); } catch (error) { report(error); return; }
+    try { found = await knownIds(idsToCheck(entries)); } catch (error) { report(error); return; }
     const { send, skipped } = withoutDuplicates(Array.from(files), entries, found);
     if (skipped.length) {
       toast(`Bỏ qua ${skipped.length} ảnh đã có trong thư mục`, 'wink');

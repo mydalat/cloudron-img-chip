@@ -23,26 +23,31 @@ export function record(localJobs, folders, now = new Date().toISOString()) {
     }));
 }
 
-/** Ids worth asking the server about: files that may have arrived. */
+/** Ids worth asking the server about: files that may have arrived (never "waiting" ones, which were never sent). */
 export const idsToCheck = entries => entries.filter(e => e.id && (e.state === 'sending' || e.state === 'maybe')).map(e => e.id);
 
 /**
- * Sort recorded files into { unsent, maybe, arrived }. `found` is the set of ids the server knows, or null when it could
- * not be asked; `folderIds` lists the folders that still exist. Arrived files are not shown, but are kept so that
- * picking the whole selection again skips them.
+ * Sort recorded files into { unsent, maybe, arrived }. Only the files whose id was `asked` are judged by the answer:
+ * `found` is the set of those ids the server knows, or null when it could not be asked. Files not asked keep their
+ * state (a "sending" one becomes "maybe" until it is asked). `folderIds` lists the folders that still exist. Arrived
+ * files are not shown, but are kept so that picking the whole selection again skips them.
  */
-export function reconcile(entries, found, folderIds) {
+export function reconcile(entries, found, folderIds, asked = new Set()) {
   const unsent = [];
   const maybe = [];
   const arrived = [];
   for (const e of entries) {
-    if (e.state === 'waiting' || e.state === 'arrived') (e.state === 'waiting' ? unsent : arrived).push(e);
-    else if (!e.id || !found || !folderIds.includes(e.folder_id)) maybe.push({ ...e, state: 'maybe' });
+    if (e.state === 'waiting') unsent.push(e);
+    else if (e.state === 'arrived') arrived.push(e);
+    else if (!e.id || !asked.has(e.id) || !found || !folderIds.includes(e.folder_id)) maybe.push({ ...e, state: 'maybe' });
     else if (found.has(e.id)) arrived.push({ ...e, state: 'arrived' });
     else unsent.push({ ...e, state: 'waiting' });
   }
   return { unsent, maybe, arrived };
 }
+
+/** Ids per request: a long query string can be refused by a proxy (nginx reads 8 KB of request line by default). */
+export const IDS_PER_REQUEST = 100;
 
 /** A list with nothing left to show (only arrived files) is emptied. */
 export const tidyList = list => (list.some(e => e.state !== 'arrived') ? list : []);

@@ -30,7 +30,7 @@ test('the reported case: 3 sending that arrived and 7 waiting give 7 unsent, non
   const waiting = Array.from({ length: 7 }, (_, i) => entry(`w${i}`, 'waiting'));
   const all = [...sending, ...waiting];
   assert.deepEqual(idsToCheck(all), ['u-s1', 'u-s2', 'u-s3']);
-  const { unsent, maybe, arrived } = reconcile(all, new Set(['u-s1', 'u-s2', 'u-s3']), ['f_1']);
+  const { unsent, maybe, arrived } = reconcile(all, new Set(['u-s1', 'u-s2', 'u-s3']), ['f_1'], new Set(idsToCheck(all)));
   assert.deepEqual([unsent.map(e => e.name), maybe], [waiting.map(e => e.name), []]);
   // Picking all ten files again sends the seven and skips the three that arrived.
   const files = [...sending, ...waiting].map(e => ({ name: e.name, size: e.size }));
@@ -49,19 +49,20 @@ test('once nothing is left to show, arrived files are dropped as well', () => {
 });
 
 test('a sending file the server does not know is unsent; no answer or a gone folder makes it "maybe"', () => {
-  assert.deepEqual(reconcile([entry('a', 'sending')], new Set(), ['f_1']).unsent.map(e => [e.name, e.state]), [['a', 'waiting']]);
-  assert.deepEqual(reconcile([entry('a', 'sending')], null, ['f_1']).maybe.map(e => e.name), ['a']);
-  assert.deepEqual(reconcile([entry('a', 'sending')], new Set(), []).maybe.map(e => e.name), ['a']);
+  const asked = new Set(['u-a']);
+  assert.deepEqual(reconcile([entry('a', 'sending')], new Set(), ['f_1'], asked).unsent.map(e => [e.name, e.state]), [['a', 'waiting']]);
+  assert.deepEqual(reconcile([entry('a', 'sending')], null, ['f_1'], asked).maybe.map(e => e.name), ['a']);
+  assert.deepEqual(reconcile([entry('a', 'sending')], new Set(), [], asked).maybe.map(e => e.name), ['a']);
 });
 
 test('"maybe" files are checked again on the next visit', () => {
   const m = entry('m', 'maybe');
   assert.deepEqual(idsToCheck([m]), ['u-m']);
-  assert.deepEqual(reconcile([m], new Set(['u-m']), ['f_1']).arrived.map(e => e.name), ['m']);
+  assert.deepEqual(reconcile([m], new Set(['u-m']), ['f_1'], new Set(['u-m'])).arrived.map(e => e.name), ['m']);
 });
 
 test('a file recorded without an id (earlier version) cannot be checked and stays "maybe" when it was sending', () => {
-  assert.deepEqual(reconcile([entry('x', 'sending', { id: undefined })], new Set(), ['f_1']).maybe.map(e => e.name), ['x']);
+  assert.deepEqual(reconcile([entry('x', 'sending', { id: undefined })], new Set(), ['f_1'], new Set()).maybe.map(e => e.name), ['x']);
 });
 
 test('picking files again skips those whose recorded upload the server has, by id', () => {
@@ -112,7 +113,7 @@ test('a periodic check while the tab lives keeps its own travelling files out of
 test('an older image of the same name and size in the folder is not taken for the file that was sending', () => {
   // The case Codex found: the same file sent again, then a reload; only its own upload id counts as arrived.
   const again = entry('same.png', 'sending', { id: 'u-new' });
-  const { unsent } = reconcile([again], new Set(['u-old']), ['f_1']);
+  const { unsent } = reconcile([again], new Set(['u-old']), ['f_1'], new Set(['u-new']));
   assert.deepEqual(unsent.map(e => e.name), ['same.png']);
 });
 
@@ -135,4 +136,17 @@ test('records older than a week are dropped; records of earlier versions are rea
   saveSending(s, 'old', [{ ...rec('old'), since: new Date(NOW - KEEP_MS - 1).toISOString() }, rec('new')], NOW);
   s.setItem('img.sending', JSON.stringify([{ folder_id: 'f_1', folder_name: 'A', names: ['x.png'] }]));
   assert.deepEqual(takeOver(s, 'tab2', new Set(), NOW).map(e => e.name).sort(), ['new', 'x.png']);
+});
+
+test('only the ids that were asked are judged: an earlier "maybe" is not declared unsent by a later partial answer', () => {
+  // The reviewer's repro: x is "maybe" from a visit when the server was unreachable; later only y is asked.
+  const notes = [entry('x', 'maybe'), entry('y', 'sending')];
+  const out = tidy(reconcile(notes, new Set(['u-y']), ['f_1'], new Set(['u-y'])));
+  assert.deepEqual(out.map(e => [e.name, e.state]), [['x', 'maybe'], ['y', 'arrived']]);
+});
+
+test('an answer for one id leaves another "sending" file that was added meanwhile undecided', () => {
+  const notes = [entry('a', 'sending'), entry('b', 'sending')];
+  const out = reconcile(notes, new Set(['u-a']), ['f_1'], new Set(['u-a']));
+  assert.deepEqual([out.arrived.map(e => e.name), out.maybe.map(e => e.name), out.unsent], [['a'], ['b'], []]);
 });
