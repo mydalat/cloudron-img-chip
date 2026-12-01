@@ -1,3 +1,10 @@
+[0.2.6]
+* Unsent images: only the upload ids that were asked are judged by the server's answer; an earlier "maybe" is no longer declared unsent by a later partial answer, failed checks are asked again, and at most 100 ids go in one request.
+* Toasts: each open dialog registers as a toast host and leaves before it is removed, so a toast never lands in a closing dialog; every host has a live region from the start. Toasts stay 4 s.
+* The two lists of the unsent-images notice have distinct names for assistive technology.
+* Real screenshots replace the placeholder media link.
+* CI: the version tag is decided from the whole pushed range, with no concurrency group; the secret-name gate reads names after quotes, parentheses and pipes and no longer flags words such as "monkey=".
+
 [0.2.5]
 * Each file is sent with a browser-side upload id that the server keeps on its job; GET /api/jobs?client_upload_id=… finds those jobs in any status. Unsent images on the next visit are matched by that id, so an older image of the same name no longer counts as the one being sent, and sending the selection again skips exactly the files that arrived.
 * Tabs: each tab holds a Web Lock for its lifetime; a closed tab's unsent images are offered at once when the next tab opens, and within a few seconds to tabs already open, without a reload. A duplicated tab takes a new id. Without Web Locks a heartbeat still decides. Each tab keeps its notes under its own key.
