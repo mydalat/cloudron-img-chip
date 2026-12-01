@@ -1,3 +1,7 @@
+[0.2.7]
+* Trong thư mục, cụm nút chuyển lưới/danh sách và nút «Chọn» bên cạnh giờ cao bằng nhau (44 px trên máy tính, 48 px trên điện thoại), nên hai mép trên dưới thẳng hàng; mỗi nút vẫn đủ lớn để chạm bằng ngón tay.
+* Trên điện thoại, khoảng cách giữa các thẻ ảnh nới từ 10 lên 12 px cho đều với lề hai bên.
+
 [0.2.6]
 * Unsent images: only the upload ids that were asked are judged by the server's answer; an earlier "maybe" is no longer declared unsent by a later partial answer, failed checks are asked again, and at most 100 ids go in one request.
 * Toasts: each open dialog registers as a toast host and leaves before it is removed, so a toast never lands in a closing dialog; every host has a live region from the start. Toasts stay 4 s.

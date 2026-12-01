@@ -57,7 +57,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .seg-btn { line-height: 20px; position: relative; z-index: 1; padding: 9px 22px; font-size: 15px; font-weight: 600; color: var(--muted); border-radius: 12px; display: flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
 .seg-btn[aria-selected="true"] { color: var(--ink); }
 .seg-badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 12px; display: grid; place-items: center; }
-.seg.small .seg-btn { padding: 7px 12px; }
+/* Cụm nhỏ cạnh nút thường: viền ngoài cao đúng bằng .btn (44 px; 48 px trên điện thoại) */
+.seg.small .seg-btn { height: 34px; padding: 0 12px; }
 
 .body { flex: 1; padding: 22px 22px 120px; background-image: radial-gradient(rgba(17,24,39,.09) 1px, transparent 1px); background-size: 18px 18px; position: relative; }
 .credit span { color: #b52d3a; }
@@ -298,8 +299,9 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   .body { padding: 16px 12px 130px; }
   .section-head.sticky { margin: -16px -12px 14px; padding: 12px; }
   .folder-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .btn { height: 48px; }
+  .seg.small .seg-btn { height: 46px; }
   .icon-btn { width: 40px; height: 40px; }
   .icon-btn::after { content: ""; position: absolute; inset: -2px; }
   .new input, .modal input { font-size: 16px; }
@@ -314,6 +316,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 /* Vùng chạm tối thiểu 44 px cho mọi màn cảm ứng (điện thoại và máy tính bảng) */
 @media (max-width: 720px), (pointer: coarse) {
   .btn, .seg-btn, .brand, .menu button, .check-all { min-width: 44px; min-height: 44px; }
+  /* Tab trong cụm nhỏ đã đủ 44 px vùng chạm: bỏ đệm dọc của vỏ để cụm không cao hơn nút bên cạnh */
+  .seg.small { padding-block: 0; }
   .check { width: 44px; height: 44px; left: 2px; top: 2px; }
   .check span { inset: 9px; }
   .thumb-list .check { margin-top: -22px; left: 0; }
