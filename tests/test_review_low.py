@@ -45,6 +45,14 @@ def test_bad_number_in_env_falls_back_to_default(monkeypatch, caplog):
     assert "MAX_UPLOAD_MB" in caplog.text and "30MB" not in caplog.text
 
 
+@pytest.mark.parametrize("raw", ["0", "-5", "nan", "inf"])
+def test_non_positive_or_non_finite_numbers_fall_back(monkeypatch, raw):
+    monkeypatch.setenv("JOB_TIMEOUT_S", raw)
+    monkeypatch.setenv("MAX_UPLOAD_MB", raw if raw != "nan" else "0")
+    s = Settings.from_env()
+    assert (s.job_timeout_s, s.max_upload_mb) == (300.0, 30)
+
+
 def test_thumbnail_follows_exif_orientation(tmp_path):
     work = tmp_path / "job"
     work.mkdir()

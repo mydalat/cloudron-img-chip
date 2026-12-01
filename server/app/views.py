@@ -20,5 +20,6 @@ def item_view(i: dict[str, Any]) -> dict[str, Any]:
 def job_view(j: dict[str, Any], position: int | None = None) -> dict[str, Any]:
     return {
         **{k: j[k] for k in ("id", "folder_id", "name", "size", "status", "error", "item_id", "created_at", "started_at", "finished_at")},
+        "seq": j["seq"],  # arrival order on the server: clients order the queue by it (created_at can tie)
         "position": position if j["status"] == "queued" else None,
     }

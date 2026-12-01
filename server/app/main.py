@@ -32,7 +32,7 @@ from .events import Broker
 from .faces import face_for
 from .jobqueue import JobQueue, default_executor
 from .storage import Storage
-from .uploads import HEADER_ALLOWANCE, BadUpload, UploadTooLarge, receive_file
+from .uploads import HEADER_ALLOWANCE, BadUpload, ClientGone, UploadTooLarge, receive_file
 from .views import folder_view, item_view
 
 log = logging.getLogger("img.api")
@@ -149,7 +149,7 @@ def create_app(
         counts = state["db"].count_jobs()
         return {
             "version": VERSION, "s3_configured": s.s3_configured, "slots": res.slots, "mem_mb": res.mem_mb,
-            "cpus": res.cpus, "free_disk_gb": round(disk_free_gb(s.tmp_dir), 1),
+            "cpus": res.cpus, "free_disk_gb": round(disk_free_gb(s.tmp_dir), 1), "max_upload_mb": s.max_upload_mb,
             "running": counts.get("processing", 0) + counts.get("uploading", 0), "queued": counts.get("queued", 0),
         }
 
@@ -243,7 +243,10 @@ def create_app(
             except UploadTooLarge:
                 raise too_large from None
             except BadUpload:
-                raise ApiError(422, "invalid", "Thiếu tệp ảnh trong yêu cầu.") from None
+                raise ApiError(422, "invalid", "Yêu cầu tải lên không hợp lệ hoặc thiếu tệp ảnh.") from None
+            except ClientGone:
+                log.info("upload %s: client disconnected", job_id)
+                raise ApiError(400, "invalid", "Kết nối bị ngắt khi đang tải ảnh lên.") from None
             ext, megapixels = await asyncio.to_thread(inspect_image, raw)
             raw.rename(work / f"source.{ext}")
         except BaseException:

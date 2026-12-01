@@ -24,10 +24,14 @@ def _number(name: str, default: float, kind: type) -> Any:
     if not raw:
         return default
     try:
-        return kind(raw)
+        value = kind(raw)
     except ValueError:
-        logging.getLogger("img.config").warning("%s is not a number; using the default %s", name, default)
+        value = None
+    if value is None or not math.isfinite(value) or value <= 0:
+        # 0 does not mean "off": every limit here needs a positive value.
+        logging.getLogger("img.config").warning("%s must be a positive number; using the default %s", name, default)
         return default
+    return value
 
 
 def _int(name: str, default: int) -> int:

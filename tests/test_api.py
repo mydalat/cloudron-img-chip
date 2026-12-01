@@ -56,7 +56,7 @@ def test_health_and_status(client):
     assert client.get("/api/health").json() == {"ok": True}
     st = client.get("/api/status").json()
     assert st["s3_configured"] is True and st["slots"] == 1 and st["version"] == main.VERSION
-    assert set(st) == {"version", "s3_configured", "slots", "mem_mb", "cpus", "free_disk_gb", "running", "queued"}
+    assert set(st) == {"version", "s3_configured", "slots", "mem_mb", "cpus", "free_disk_gb", "max_upload_mb", "running", "queued"}
 
 
 def test_manifest_version_matches():

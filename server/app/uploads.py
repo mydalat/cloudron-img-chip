@@ -9,10 +9,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 
-HEADER_ALLOWANCE = 64 * 1024  # multipart boundaries and part headers on top of the file itself
+HEADER_ALLOWANCE = 64 * 1024  # multipart boundaries, part headers and small fields on top of the file itself
+PART_HEADER_MAX = 8 * 1024  # one part header line
 
 
 class UploadTooLarge(Exception):
@@ -21,6 +23,10 @@ class UploadTooLarge(Exception):
 
 class BadUpload(Exception):
     pass
+
+
+class ClientGone(Exception):
+    """The browser closed the connection before the upload finished."""
 
 
 async def receive_file(request: Request, dest: Path, limit: int) -> tuple[str, int]:
@@ -36,9 +42,13 @@ async def receive_file(request: Request, dest: Path, limit: int) -> tuple[str, i
 
     def on_header_field(data: bytes, start: int, end: int) -> None:
         state["field"] += data[start:end]
+        if len(state["field"]) > PART_HEADER_MAX:
+            raise BadUpload
 
     def on_header_value(data: bytes, start: int, end: int) -> None:
         state["value"] += data[start:end]
+        if len(state["value"]) > PART_HEADER_MAX:
+            raise BadUpload
 
     def on_header_end() -> None:
         state["headers"][state["field"].lower()] = state["value"]
@@ -69,10 +79,19 @@ async def receive_file(request: Request, dest: Path, limit: int) -> tuple[str, i
         "on_header_end": on_header_end, "on_headers_finished": on_headers_finished,
         "on_part_data": on_part_data, "on_part_end": on_part_end,
     })
+    total = 0
     try:
+        # The whole body counts, not only the file: a chunked request has no Content-Length to check beforehand.
         async for chunk in request.stream():
+            total += len(chunk)
+            if total > limit + HEADER_ALLOWANCE:
+                raise UploadTooLarge
             parser.write(chunk)
         parser.finalize()
+    except MultipartParseError:
+        raise BadUpload from None
+    except ClientDisconnect:
+        raise ClientGone from None
     finally:
         if state["out"] is not None:
             state["out"].close()
