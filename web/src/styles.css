@@ -229,6 +229,14 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .drop-overlay img { border-radius: 30px; background: var(--tile); animation: bob 1.2s ease-in-out infinite; }
 @keyframes fade { from { opacity: 0; } }
 
+/* Ảnh chưa gửi ở lần trước */
+.unsent { display: grid; grid-template-columns: 56px 1fr auto; gap: 14px; align-items: start; padding: 12px 14px 12px 12px; margin-bottom: 18px; background: #fff; border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); animation: rise var(--dur-ui) var(--ease-out) both; }
+.unsent > img { border-radius: 14px; background: var(--tile); }
+.unsent-main { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.unsent-group { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.unsent-group .tmeta { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .unsent { grid-template-columns: 40px 1fr; } .unsent > img { width: 40px; height: 40px; } .unsent > .btn { grid-column: 1 / -1; } }
+
 /* Hàng chờ */
 .queue { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-width: 760px; }
 .qrow { display: grid; grid-template-columns: 56px 1fr auto; align-items: center; gap: 14px; padding: 10px 14px 10px 10px; background: #fff; border: 1px solid var(--line); border-radius: 16px; }
@@ -312,7 +320,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 
 /* Giảm chuyển động: ít hơn và nhẹ hơn, không phải tắt hết. Giữ mờ dần và màu, bỏ mọi dịch chuyển. */
 @media (prefers-reduced-motion: reduce) {
-  .enter, .view, .swap, .fresh, .pop, .job-face, .modal, .lightbox, .menu { animation: fade 200ms ease both !important; }
+  .enter, .view, .swap, .fresh, .pop, .job-face, .modal, .lightbox, .menu, .unsent { animation: fade 200ms ease both !important; }
   .face.working, .job .job-face, .qrow .job-face, .drop-overlay img { animation: fade 200ms ease both !important; }
   .job.done .job-face { animation: none !important; opacity: 0; transition: opacity 200ms ease; }
   .job.done .done-img { animation: fade 200ms ease both !important; }

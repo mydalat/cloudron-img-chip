@@ -57,15 +57,21 @@ export default function App() {
   const library = useLibrary(openId, toast);
   const { folders, status, refresh } = library;
   // The server stamps a job when the upload completes, so two files dropped together can arrive out of order.
-  // Each server job (and the item that inherits its created_at) keeps the time its local card was created.
+  // Each server job keeps the time its local card was created (by job id), and passes it to its item (item_id).
   const placed = useRef(new Map());
-  const sortKey = useCallback(x => placed.current.get(x.created_at) ?? x.created_at, []);
-  const queuedOrder = library.jobs.filter(j => j.status === 'queued').map(j => j.created_at).sort();
+  for (const j of library.jobs) if (j.item_id && placed.current.has(j.id)) placed.current.set(j.item_id, placed.current.get(j.id));
+  const sortKey = useCallback(x => placed.current.get(x.id) ?? x.created_at, []);
+  // Queue positions follow the server's arrival order (seq), which never ties.
+  const queuedOrder = library.jobs.filter(j => j.status === 'queued').sort((a, b) => a.seq - b.seq).map(j => j.id);
   const jobs = [...localJobs, ...library.jobs.map(j => j.status === 'queued'
-    ? { ...j, position: queuedOrder.indexOf(j.created_at) + 1 } : j)].sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
+    ? { ...j, position: queuedOrder.indexOf(j.id) + 1 } : j)].sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
 
   // Leaving the page while files are still travelling would lose them: let the browser ask first.
   const sending = localJobs.some(j => j.status === 'uploading' || j.status === 'queued');
+  // The files not yet sent are recorded continuously (names and folder only), so a closed tab can offer them again.
+  useEffect(() => { rememberSending(localJobs, folders); }, [localJobs, folders]);
+  const [unsent, setUnsent] = useState(takeUnsent);
+  const saveUnsent = groups => { setUnsent(groups); storeUnsent(groups); };
   useEffect(() => {
     if (!sending) return;
     const ask = e => { e.preventDefault(); e.returnValue = ''; };
@@ -112,14 +118,21 @@ export default function App() {
       toast(status ? 'Chưa cấu hình S3, chưa nhận ảnh được' : 'Ứng dụng đang khởi động, thử lại sau giây lát', 'sleepy');
       return;
     }
-    for (const file of Array.from(files)) {
+    const limitMb = status.max_upload_mb;
+    const fits = Array.from(files).filter(file => {
+      if (!limitMb || file.size <= limitMb * 1024 * 1024) return true;
+      toast(`Ảnh «${file.name}» vượt ${limitMb} MB, không gửi được`, 'dizzy');
+      return false;
+    });
+    for (const file of fits) {
       const id = uid();
       const patch = change => setLocalJobs(js => js.map(j => j.id === id ? { ...j, ...change } : j));
       const created = stamp();
       setLocalJobs(js => [...js, { id, local: true, folder_id: folderId, name: file.name,
         size: file.size, status: 'queued', progress: 0, created_at: created }]);
       waiting.current.push(() => (patch({ status: 'uploading' }), upload(folderId, file, progress => patch({ progress }))).then(async job => {
-        placed.current.set(job.created_at, created);
+        placed.current.set(job.id, created);
+        setUnsent(prev => { if (!prev.length) return prev; const next = withoutSent(prev, folderId, [file]); storeUnsent(next); return next; });
         library.accept(job);
         forgetLocal(id);
         refresh();
@@ -148,6 +161,8 @@ export default function App() {
         </header>
 
         <main className="body">
+          {unsent.length > 0 && <UnsentNotice groups={unsent} folders={folders}
+            onPick={(folderId, files) => enqueue(folderId, files)} onDismiss={() => saveUnsent([])} />}
           <div className="view" key={tab === 'queue' ? 'queue' : openId || 'root'}>
           {status?.s3_configured === false ? (
             <Empty face="sleepy" title="Chưa cấu hình S3" text="Quản trị viên cần điền endpoint và bucket trong cấu hình ứng dụng, đặt khoá S3 bằng cloudron env set rồi khởi động lại ứng dụng." />
@@ -168,6 +183,68 @@ export default function App() {
       </div>
       <Toasts toasts={toasts} />
     </div>
+  );
+}
+
+// Files still waiting or travelling, by folder: written on every change, read once on the next visit.
+const SENDING_KEY = 'img.sending';
+const UNSENT_KEY = 'img.unsent';
+function rememberSending(localJobs, folders) {
+  const groups = {};
+  for (const j of localJobs) {
+    if (j.status !== 'queued' && j.status !== 'uploading') continue;
+    const g = (groups[j.folder_id] ??= { folder_id: j.folder_id, folder_name: folders.find(f => f.id === j.folder_id)?.name || '', names: [] });
+    g.names.push(j.name);
+  }
+  try {
+    const list = Object.values(groups);
+    if (list.length) localStorage.setItem(SENDING_KEY, JSON.stringify(list));
+    else localStorage.removeItem(SENDING_KEY);
+  } catch { /* storage full or disabled: nothing to offer next time */ }
+}
+function storeUnsent(groups) {
+  try {
+    if (groups.length) localStorage.setItem(UNSENT_KEY, JSON.stringify(groups));
+    else localStorage.removeItem(UNSENT_KEY);
+  } catch { /* ignore */ }
+}
+function takeUnsent() {
+  const read = key => { try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; } };
+  const merged = {};
+  for (const g of [...read(UNSENT_KEY), ...read(SENDING_KEY)]) {
+    const m = (merged[g.folder_id] ??= { ...g, names: [] });
+    m.names = [...new Set([...m.names, ...g.names])];
+  }
+  const groups = Object.values(merged);
+  try { localStorage.removeItem(SENDING_KEY); } catch { /* ignore */ }
+  storeUnsent(groups);
+  return groups;
+}
+function withoutSent(groups, folderId, files) {
+  const sent = new Set(files.map(f => f.name));
+  return groups.map(g => g.folder_id !== folderId ? g : { ...g, names: g.names.filter(n => !sent.has(n)) }).filter(g => g.names.length);
+}
+
+function UnsentNotice({ groups, folders, onPick, onDismiss }) {
+  const total = groups.reduce((n, g) => n + g.names.length, 0);
+  return (
+    <section className="unsent" aria-label="Ảnh chưa gửi">
+      <img src={art('f-curious')} alt="" width="56" height="56" />
+      <div className="unsent-main">
+        <strong>{total} ảnh chưa gửi khi bạn rời trang</strong>
+        {groups.map(g => {
+          const exists = folders.some(f => f.id === g.folder_id);
+          return (
+            <div key={g.folder_id} className="unsent-group">
+              <span className="tmeta">«{g.folder_name || 'Thư mục'}»: {g.names.slice(0, 5).join(', ')}{g.names.length > 5 ? `, và ${g.names.length - 5} ảnh khác` : ''}</span>
+              {exists && <label className="btn primary press retry-file">Tải lại ảnh<input type="file" accept="image/*" multiple
+                aria-label={`Tải lại ảnh vào «${g.folder_name}»`} onChange={e => { onPick(g.folder_id, e.target.files); e.target.value = ''; }} /></label>}
+            </div>
+          );
+        })}
+      </div>
+      <button className="btn press" onClick={onDismiss}>Bỏ qua</button>
+    </section>
   );
 }
 

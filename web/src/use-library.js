@@ -11,8 +11,20 @@ export function useLibrary(folderId, toast) {
   const accept = job => setData(prev => prev.jobs.some(j => j.id === job.id) || prev.items.some(it => it.id === job.item_id)
     ? prev : { ...prev, jobs: [job, ...prev.jobs] });
 
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
   useEffect(() => {
     const controller = new AbortController();
+    // Folder counts come from the server: one small request shortly after new images, never a local "+1" that a
+    // concurrent snapshot could count twice.
+    let foldersTimer;
+    const refreshFolders = () => {
+      clearTimeout(foldersTimer);
+      foldersTimer = setTimeout(() => read('folders').then(({ folders }) => {
+        if (!controller.signal.aborted) setData(prev => ({ ...prev, folders }));
+      }, () => {}), 300);
+    };
     const read = path => request(path, 'GET', undefined, controller.signal);
     // A finished job keeps its card until the image's thumbnail is decoded; then both change in one update.
     // The item's own job is the one that names it (item_id) or, before its "done" event, the job of the same folder
@@ -24,12 +36,10 @@ export function useLibrary(folderId, toast) {
       setData(prev => {
         const isOwn = ownJob(item);
         const jobs = prev.jobs.filter(j => !isOwn(j));
-        const known = prev.items.some(it => it.id === item.id);
-        const folders = known ? prev.folders : prev.folders.map(f => f.id !== item.folder_id ? f
-          : { ...f, item_count: f.item_count + 1, latest_at: !f.latest_at || item.created_at > f.latest_at ? item.created_at : f.latest_at });
-        if (prev.folderId !== item.folder_id) return { ...prev, jobs, folders };
-        return { ...prev, jobs, folders, items: [item, ...prev.items.filter(it => it.id !== item.id)] };
+        if (prev.folderId !== item.folder_id) return { ...prev, jobs };
+        return { ...prev, jobs, items: [item, ...prev.items.filter(it => it.id !== item.id)] };
       });
+      refreshFolders();
     });
     let pending = false;
     let version = 0;
@@ -47,16 +57,16 @@ export function useLibrary(folderId, toast) {
             ? await Promise.all([read('folders'), read('jobs'), folderId ? read('folders/' + encodeURIComponent(folderId) + '/items') : { items: [] }])
             : [{ folders: [] }, { jobs: [] }, { items: [] }];
           if (controller.signal.aborted || started !== version) continue;
-          setData(prev => {
-            const waiting = prev.folderId === folderId ? prev.jobs.filter(j => j.status === 'done') : [];
-            const held = new Set(waiting.map(j => j.item_id));
-            for (const it of items.items) if (held.has(it.id)) swapIn(it);
-            return {
-              ...folders, status, folderId,
-              jobs: [...jobs.jobs, ...waiting.filter(j => !jobs.jobs.some(x => x.id === j.id))],
-              items: items.items.filter(it => !held.has(it.id)),
-            };
+          // Finished jobs still waiting for their thumbnail keep their card; their items join through swapIn.
+          const prev = dataRef.current;
+          const waiting = prev.folderId === folderId ? prev.jobs.filter(j => j.status === 'done') : [];
+          const held = new Set(waiting.map(j => j.item_id));
+          setData({
+            ...folders, status, folderId,
+            jobs: [...jobs.jobs, ...waiting.filter(j => !jobs.jobs.some(x => x.id === j.id))],
+            items: items.items.filter(it => !held.has(it.id)),
           });
+          for (const it of items.items) if (held.has(it.id)) swapIn(it);
           setError('');
           lastError = '';
         } catch (err) {
@@ -93,7 +103,7 @@ export function useLibrary(folderId, toast) {
     });
     syncRef.current = sync;
     sync();
-    return () => { syncRef.current = null; controller.abort(); unsubscribe(); };
+    return () => { syncRef.current = null; clearTimeout(foldersTimer); controller.abort(); unsubscribe(); };
   }, [folderId, toast]);
 
   return { ...data, error, refresh, accept };
