@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 MAX_MEGAPIXELS = 25.0
 HEAVY_MEGAPIXELS = 12.0
 CGROUP_ROOT = Path("/sys/fs/cgroup")

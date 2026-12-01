@@ -1,3 +1,10 @@
+[0.2.5]
+* Each file is sent with a browser-side upload id that the server keeps on its job; GET /api/jobs?client_upload_id=… finds those jobs in any status. Unsent images on the next visit are matched by that id, so an older image of the same name no longer counts as the one being sent, and sending the selection again skips exactly the files that arrived.
+* Tabs: each tab holds a Web Lock for its lifetime; a closed tab's unsent images are offered at once when the next tab opens, and within a few seconds to tabs already open, without a reload. A duplicated tab takes a new id. Without Web Locks a heartbeat still decides. Each tab keeps its notes under its own key.
+* Toasts appear inside an open dialog (they were hidden and not announced behind the image preview); the list of unsent names can be scrolled from the keyboard.
+* Queue: the log says why a job was requeued (its pool broke before it started, or was killed after another job's timeout).
+* CI: the secret-name gate also catches names after a quote, '=' or '&&' in RUN lines and still ignores options such as --keyring=; only the commit that changes the manifest version pushes the version tag, and a release build is never cancelled while it waits.
+
 [0.2.4]
 * Unsent images: sending them again opens their folder so the progress is visible, and every name is listed (the list scrolls when long).
 
