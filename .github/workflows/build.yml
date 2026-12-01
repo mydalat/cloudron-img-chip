@@ -54,7 +54,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Build web
         working-directory: web
-        run: npm ci && npm run build
+        run: npm ci && npm test && npm run build
 
       - name: Build image
         run: docker build -t "${IMAGE}" .
@@ -111,7 +111,14 @@ jobs:
           img="ghcr.io/${{ github.repository }}"
           ver="$(jq -r .version CloudronManifest.json)"
           sha="${GITHUB_SHA::7}"
-          for t in "${ver}" "${ver}-${sha}"; do
+          # A published version tag is never moved: commits after a release push only <version>-<sha>.
+          tags="${ver}-${sha}"
+          if docker manifest inspect "${img}:${ver}" >/dev/null 2>&1; then
+            echo "${ver} is already published; pushing ${ver}-${sha} only"
+          else
+            tags="${ver} ${tags}"
+          fi
+          for t in ${tags}; do
             docker tag "${IMAGE}" "${img}:${t}"
             docker push "${img}:${t}"
           done
