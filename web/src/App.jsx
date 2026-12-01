@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
 import { liveTabs, openTab } from './tab.js';
 import { BEAT_MS, beat, byFolder, forget, IDS_PER_REQUEST, idsToCheck, tidy, tidyList, newUploadId, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
+import { addHost, getHosts, subscribeHosts } from './toast-hosts.js';
 import { useLibrary } from './use-library.js';
 
 const MAX_UPLOADS = 3;
@@ -678,7 +679,9 @@ function Overlay({ label, closing, onCancel, children }) {
   useLayoutEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
+    const removeHost = addHost(dialog);
     return () => {
+      removeHost();
       dialog.close();
       if (opener?.isConnected) opener.focus();
     };
@@ -784,15 +787,21 @@ function Empty({ face, title, text }) {
 }
 
 // While a modal dialog is open, everything outside it is inert and below it: a toast there is neither seen nor announced.
-// So toasts render inside the topmost open dialog when there is one.
+// Every host (the page and each open dialog) keeps a live region from the moment it exists; toasts show in the topmost.
 function Toasts({ toasts }) {
-  const host = typeof document !== 'undefined' ? [...document.querySelectorAll('dialog[open]')].pop() : null;
-  const list = (
+  const hosts = useSyncExternalStore(subscribeHosts, getHosts);
+  const top = hosts[hosts.length - 1] ?? null;
+  const region = shown => (
     <div className="toasts" aria-live="polite">
-      {toasts.map((t) => <div key={t.id} className={'toast' + (t.leaving ? ' leaving' : '')}><img src={art('f-' + t.face)} alt="" width="28" height="28" />{t.text}</div>)}
+      {shown && toasts.map((t) => <div key={t.id} className={'toast' + (t.leaving ? ' leaving' : '')}><img src={art('f-' + t.face)} alt="" width="28" height="28" />{t.text}</div>)}
     </div>
   );
-  return host ? createPortal(list, host) : list;
+  return (
+    <>
+      {region(!top)}
+      {hosts.map((h, i) => createPortal(region(h === top), h, 'toasts-' + i))}
+    </>
+  );
 }
 
 const I = (d) => function Icon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>; };

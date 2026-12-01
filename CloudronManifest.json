@@ -39,5 +39,9 @@
   "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
   "website": "https://github.com/wiltodelta/remove-ai-watermarks",
   "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
-  "packageUrl": "https://github.com/mydalat/cloudron-img-chip"
+  "packageUrl": "https://github.com/mydalat/cloudron-img-chip",
+  "mediaLinks": [
+    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folder.webp",
+    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folders.webp"
+  ]
 }
