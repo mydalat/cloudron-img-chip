@@ -1,0 +1,586 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { request, upload } from './api.js';
+import { useLibrary } from './use-library.js';
+
+const FACES = ['happy', 'sleepy', 'surprised', 'wink', 'dizzy', 'excited', 'curious', 'love'];
+const art = (n) => `./art/${n}.webp`;
+// Gương mặt chọn theo tên, tránh trùng với các thư mục đang có khi còn mặt chưa dùng.
+function faceFor(name, used = []) {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  for (let k = 0; k < FACES.length; k++) {
+    const f = FACES[(h + k) % FACES.length];
+    if (!used.includes(f) || used.length >= FACES.length) return f;
+  }
+  return FACES[h % FACES.length];
+}
+// Lớp nổi (thanh hàng loạt, modal, lớp kéo thả) phải nằm ngoài khung có backdrop-filter, nếu không fixed bị bám theo khung.
+const toBody = (node) => createPortal(node, document.body);
+const uid = () => Math.random().toString(36).slice(2, 10);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function fmtBytes(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+function ago(t) {
+  const s = Math.round((Date.now() - Date.parse(t)) / 1000);
+  if (s < 60) return 'vừa xong';
+  if (s < 3600) return Math.round(s / 60) + ' phút trước';
+  if (s < 86400) return Math.round(s / 3600) + ' giờ trước';
+  return Math.round(s / 86400) + ' ngày trước';
+}
+
+export default function App() {
+  const [tab, setTab] = useState('folders');
+  const [openId, setOpenId] = useState(null);
+  const [localJobs, setLocalJobs] = useState([]);
+  const [toasts, setToasts] = useState([]);
+  const toast = useCallback((text, face = 'happy') => {
+    const id = uid();
+    setToasts((ts) => [...ts.slice(-2), { id, text, face }]);
+    setTimeout(() => setToasts((ts) => ts.map((t) => (t.id === id ? { ...t, leaving: true } : t))), 2600);
+    setTimeout(() => setToasts((ts) => ts.filter((t) => t.id !== id)), 2800);
+  }, []);
+
+  const library = useLibrary(openId, toast);
+  const { folders, status, refresh } = library;
+  const jobs = [...localJobs, ...library.jobs].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const booting = library.folderId === undefined;
+  const openFolder = folders.find(f => f.id === openId);
+  const report = error => {
+    toast(error.message, 'dizzy');
+    if (error.code === 's3_not_configured') refresh();
+  };
+
+  async function createFolder(name) {
+    try {
+      const folder = await request('folders', 'POST', { name });
+      refresh();
+      toast(`Đã tạo thư mục «${folder.name}»`, folder.face);
+    } catch (error) { report(error); }
+  }
+
+  const forgetLocal = id => setLocalJobs(js => js.filter(j => j.id !== id));
+  async function clearError(job) {
+    if (job.local) forgetLocal(job.id);
+    else {
+      await request('jobs/' + encodeURIComponent(job.id), 'DELETE');
+      refresh();
+    }
+  }
+
+  function enqueue(folderId, files, failedJob) {
+    if (!status?.s3_configured) return;
+    for (const file of Array.from(files)) {
+      const id = uid();
+      const patch = change => setLocalJobs(js => js.map(j => j.id === id ? { ...j, ...change } : j));
+      setLocalJobs(js => [...js, { id, local: true, folder_id: folderId, name: file.name,
+        size: file.size, status: 'uploading', progress: 0, created_at: new Date().toISOString() }]);
+      upload(folderId, file, progress => patch({ progress })).then(async job => {
+        library.accept(job);
+        forgetLocal(id);
+        refresh();
+        if (failedJob) await clearError(failedJob).catch(report);
+      }).catch(error => {
+        patch({ status: 'error', error: error.message });
+        report(error);
+      });
+    }
+  }
+
+  return (
+    <div className="stage">
+      <div className="shell">
+        <header className="top">
+          <button className="brand press" onClick={() => { setOpenId(null); setTab('folders'); }} aria-label="Về trang chính">
+            <img src={art('f-happy')} alt="" width="36" height="36" />
+            <span>img<b>.chip</b></span>
+          </button>
+          <Segmented value={tab} onChange={(v) => { setTab(v); if (v === 'queue') setOpenId(null); }}
+            options={[{ value: 'folders', label: 'Thư mục' }, { value: 'queue', label: 'Hàng chờ', badge: jobs.length }]} />
+        </header>
+
+        <main className="body">
+          <div className="view" key={tab === 'queue' ? 'queue' : openId || 'root'}>
+          {status?.s3_configured === false ? (
+            <Empty face="sleepy" title="Chưa cấu hình S3" text="Quản trị viên cần điền endpoint và bucket trong cấu hình ứng dụng, đặt khoá S3 bằng cloudron env set rồi khởi động lại ứng dụng." />
+          ) : library.error ? (
+            <div><Empty face="dizzy" title="Chưa tải được dữ liệu" text={library.error} /><button className="btn press" onClick={refresh}>Tải lại</button></div>
+          ) : tab === 'queue' ? (
+            <QueueView jobs={jobs} folders={folders} onRetry={(job, files) => enqueue(job.folder_id, files, job)}
+              onClear={job => clearError(job).catch(report)} />
+          ) : openFolder ? (
+            <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
+              loading={library.folderId !== openId} jobs={jobs.filter(j => j.folder_id === openId)}
+              onBack={() => setOpenId(null)} onUpload={files => enqueue(openId, files)} refresh={refresh} toast={toast} />
+          ) : (
+            <FoldersView booting={booting} folders={folders} jobs={jobs} onOpen={setOpenId} onCreate={createFolder} usedFaces={folders.map((f) => f.face)} />
+          )}
+          </div>
+        </main>
+        <footer className="credit">Made with <span role="img" aria-label="love">♥</span> by chip.vn</footer>
+      </div>
+      <Toasts toasts={toasts} />
+    </div>
+  );
+}
+
+function Segmented({ value, onChange, options }) {
+  const idx = options.findIndex((o) => o.value === value);
+  return (
+    <div className="seg" role="tablist" style={{ '--n': options.length }}>
+      <span className="seg-pill" style={{ transform: `translateX(${idx * 100}%)` }} />
+      {options.map((o) => (
+        <button key={o.value} role="tab" aria-selected={o.value === value} className="seg-btn press" onClick={() => onChange(o.value)}>
+          {o.label}{o.badge ? <span className="seg-badge">{o.badge}</span> : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces }) {
+  const [creating, setCreating] = useState(false);
+  return (
+    <section>
+      <div className="section-head">
+        <div>
+          <h1>Thư mục</h1>
+          <p className="muted">{booting ? 'Đang tải…' : `${folders.length} thư mục · ảnh đã gỡ watermark lưu trên S3`}</p>
+        </div>
+        <button className="btn primary press" onClick={() => setCreating(true)} disabled={booting}>
+          <PlusIcon /> Thư mục mới
+        </button>
+      </div>
+      <div className="folder-grid">
+        {creating && <NewFolderCard used={usedFaces} onDone={(name) => { setCreating(false); if (name) onCreate(name); }} />}
+        {booting
+          ? Array.from({ length: 3 }, (_, i) => <div key={i} className="folder-card skel" style={{ '--i': i }}><div className="skel-tile shimmer" /><div className="skel-line shimmer" /><div className="skel-line short shimmer" /></div>)
+          : folders.map((f, i) => {
+              const busy = jobs.some((j) => j.folder_id === f.id && ['queued', 'uploading', 'processing'].includes(j.status));
+              return (
+                <button key={f.id} className="folder-card press enter" style={{ '--i': Math.min(i, 8) }} onClick={() => onOpen(f.id)}>
+                  <div className="tile">
+                    <img key={busy ? 'busy' : 'idle'} className={'face swap' + (busy ? ' working' : '')} src={art(busy ? 'w-focus' : 'f-' + f.face)} alt="" width="180" height="180" />
+                    {f.item_count > 0 && <span className="count">{f.item_count}</span>}
+                  </div>
+                  <span className="fname">{f.name}</span>
+                  <span className="fmeta">{busy ? 'Đang xử lý ảnh…' : f.item_count ? `${f.item_count} ảnh · ${ago(f.latest_at)}` : 'Chưa có ảnh'}</span>
+                </button>
+              );
+            })}
+        {!booting && !folders.length && !creating && (
+          <Empty face="sleepy" title="Chưa có thư mục nào" text="Tạo thư mục đầu tiên để bắt đầu tải ảnh lên." />
+        )}
+      </div>
+    </section>
+  );
+}
+
+function NewFolderCard({ onDone, used }) {
+  const [name, setName] = useState('');
+  const face = faceFor(name || 'mới', used);
+  return (
+    <form className="folder-card new" onSubmit={(e) => { e.preventDefault(); onDone(name.trim()); }}>
+      <div className="tile"><img key={face} className="face pop" src={art('f-' + face)} alt="" width="180" height="180" /></div>
+      <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Tên thư mục" maxLength={120}
+        onKeyDown={(e) => e.key === 'Escape' && onDone('')} onBlur={() => !name.trim() && onDone('')} aria-label="Tên thư mục mới" />
+      <span className="fmeta">Enter để tạo · gương mặt tự chọn theo tên</span>
+    </form>
+  );
+}
+
+function FolderView({ folder, jobs, onBack, onUpload, loading, refresh, toast }) {
+  const [view, setView] = useState(() => localStorage.getItem('view') || 'grid');
+  const [selecting, setSelecting] = useState(false);
+  const [sel, setSel] = useState(() => new Set());
+  const [drag, setDrag] = useState(false);
+  const [modal, setModal] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const input = useRef(null);
+
+  useEffect(() => localStorage.setItem('view', view), [view]);
+
+  const toggle = (id) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const selected = folder.items.filter((i) => sel.has(i.id));
+  const exitSelect = () => { setSelecting(false); setSel(new Set()); };
+
+  const download = async (items) => {
+    for (const it of items) {
+      const a = document.createElement('a');
+      a.href = it.download_url; a.download = it.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      await sleep(250);
+    }
+    toast(items.length > 1 ? `Đang tải ${items.length} ảnh` : 'Đang tải ảnh', 'happy');
+  };
+  async function remove(ids) {
+    setModal(null);
+    try {
+      const { deleted } = await request('items/delete', 'POST', { ids });
+      toast(`Đã xoá ${deleted.length} ảnh khỏi S3`, 'wink');
+      setPreview(null);
+      exitSelect();
+    } catch (error) { toast(error.message, 'dizzy'); }
+    refresh();
+  }
+  async function rename(map) {
+    setModal(null);
+    try {
+      const { items } = await request('items/rename', 'POST', { items: Object.entries(map).map(([id, name]) => ({ id, name })) });
+      setPreview(prev => items.find(it => it.id === prev?.id) || prev);
+      toast('Đã đổi tên');
+      exitSelect();
+    } catch (error) { toast(error.message, 'dizzy'); }
+    refresh();
+  }
+
+  const pending = jobs.filter((j) => j.status !== 'error');
+  return (
+    <section className="folder-view" onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={(e) => e.currentTarget === e.target && setDrag(false)}
+      onDrop={(e) => { e.preventDefault(); setDrag(false); onUpload(e.dataTransfer.files); }}>
+      <div className="section-head sticky">
+        <div className="crumbs">
+          <button className="icon-btn press" onClick={onBack} aria-label="Quay lại danh sách thư mục"><BackIcon /></button>
+          <img src={art('f-' + folder.face)} alt="" width="40" height="40" className="crumb-face" />
+          <div>
+            <h1>{folder.name}</h1>
+            <p className="muted">{loading ? 'Đang tải…' : `${folder.items.length} ảnh${pending.length ? ` · ${pending.length} đang xử lý` : ''}`}</p>
+          </div>
+        </div>
+        <div className="tools">
+          <div className="seg small" role="tablist" style={{ '--n': 2 }}>
+            <span className="seg-pill" style={{ transform: `translateX(${view === 'grid' ? 0 : 100}%)` }} />
+            <button className="seg-btn press" aria-label="Lưới" aria-selected={view === 'grid'} onClick={() => setView('grid')}><GridIcon /></button>
+            <button className="seg-btn press" aria-label="Danh sách" aria-selected={view === 'list'} onClick={() => setView('list')}><ListIcon /></button>
+          </div>
+          {folder.items.length > 0 && (
+            <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => (selecting ? exitSelect() : setSelecting(true))}>{selecting ? 'Xong' : 'Chọn'}</button>
+          )}
+          <button className="btn primary press upload-inline" aria-label="Tải ảnh lên" onClick={() => input.current.click()}><UploadIcon /> <span className="hide-sm">Tải ảnh lên</span></button>
+          <input ref={input} type="file" accept="image/*" multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
+        </div>
+      </div>
+
+      {selecting && (
+        <div className="select-row">
+          <label className="check-all"><input type="checkbox" checked={sel.size === folder.items.length && sel.size > 0}
+            onChange={(e) => setSel(e.target.checked ? new Set(folder.items.map((i) => i.id)) : new Set())} /> Chọn tất cả</label>
+          <span className="muted">{sel.size} / {folder.items.length} ảnh</span>
+        </div>
+      )}
+
+      {loading ? (
+        <div className={view === 'grid' ? 'thumb-grid' : 'thumb-list'}>
+          {Array.from({ length: folder.items.length || 1 }, (_, i) => <div key={i} className="thumb-card skel"><div className="thumb-box shimmer" /><div className="skel-line shimmer" /></div>)}
+        </div>
+      ) : !folder.items.length && !jobs.length ? (
+        <button className="dropzone press" onClick={() => input.current.click()}>
+          <img src={art('f-sleepy')} alt="" width="160" height="160" />
+          <strong>Thư mục còn trống</strong>
+          <span className="muted">Kéo ảnh vào đây hoặc bấm để chọn. Bạn có thể chọn nhiều ảnh cùng lúc.</span>
+        </button>
+      ) : (
+        <div className={view === 'grid' ? 'thumb-grid' : 'thumb-list'}>
+          {[...jobs.map((j) => ({ k: Date.parse(j.created_at), j })), ...folder.items.map((it) => ({ k: Date.parse(it.created_at), it }))]
+            .sort((a, b) => b.k - a.k).map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} /> : (
+            <ThumbCard key={it.id} item={it} i={i} selecting={selecting} checked={sel.has(it.id)}
+              onClick={() => (selecting ? toggle(it.id) : setPreview(it))} onCheck={() => { setSelecting(true); toggle(it.id); }}
+              onDownload={() => download([it])} onRename={() => setModal({ type: 'rename', items: [it] })} onDelete={() => setModal({ type: 'delete', items: [it] })} />
+          )))}
+        </div>
+      )}
+
+      {!sel.size && !modal && !preview && !drag && toBody(
+        <button className="btn primary press upload-mobile" onClick={() => input.current.click()}>
+          <UploadIcon /> Tải ảnh lên
+        </button>
+      )}
+      {toBody(<div className={'bulk-bar' + (selecting && sel.size ? ' show' : '')} aria-hidden={!(selecting && sel.size)} inert={!(selecting && sel.size)}>
+        <span><b>{sel.size}</b> ảnh đã chọn</span>
+        <div className="bulk-actions">
+          <button className="btn press" aria-label="Tải về" onClick={() => download(selected)}><DownloadIcon /> <span className="hide-sm">Tải về</span></button>
+          <button className="btn press" aria-label="Đổi tên" onClick={() => setModal({ type: 'rename', items: selected })}><EditIcon /> <span className="hide-sm">Đổi tên</span></button>
+          <button className="btn danger press" aria-label="Xoá" onClick={() => setModal({ type: 'delete', items: selected })}><TrashIcon /> <span className="hide-sm">Xoá</span></button>
+        </div>
+      </div>)}
+
+      {drag && toBody(<div className="drop-overlay"><img src={art('f-excited')} alt="" width="200" height="200" /><strong>Thả ảnh vào «{folder.name}»</strong></div>)}
+      {preview && toBody(<Preview item={preview} onClose={() => setPreview(null)} onDownload={() => download([preview])}
+        onRename={() => setModal({ type: 'rename', items: [preview] })} onDelete={() => setModal({ type: 'delete', items: [preview] })} />)}
+      {modal?.type === 'delete' && toBody(<DeleteModal items={modal.items} onCancel={() => setModal(null)} onConfirm={() => remove(modal.items.map((i) => i.id))} />)}
+      {modal?.type === 'rename' && toBody(<RenameModal items={modal.items} onCancel={() => setModal(null)} onSave={rename} />)}
+    </section>
+  );
+}
+
+function SmartImg({ src, alt }) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className={'thumb-box' + (loaded || failed ? '' : ' shimmer')}>
+      {failed ? <span className="tmeta">Chưa tải được ảnh</span> :
+        <img src={src} alt={alt} loading="lazy" decoding="async" className={'pic' + (loaded ? ' in' : '')}
+          onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />}
+    </div>
+  );
+}
+
+function ThumbCard({ item, i, selecting, checked, onClick, onCheck, onDownload, onRename, onDelete }) {
+  const [menu, setMenu] = useState(false);
+  return (
+    <div className={'thumb-card enter' + (checked ? ' checked' : '')} style={{ '--i': Math.min(i, 8) }}>
+      <button className="thumb-hit press" onClick={onClick} aria-label={`Xem ${item.name}`}>
+        <SmartImg src={item.thumb_url} alt={item.name} />
+      </button>
+      <label className={'check' + (selecting || checked ? ' on' : '')} aria-label="Chọn ảnh">
+        <input type="checkbox" checked={checked} onChange={onCheck} /><span />
+      </label>
+      <div className="thumb-info">
+        <div className="tname" title={item.name}>{item.name}</div>
+        <div className="tmeta">{item.width}×{item.height} · {fmtBytes(item.size)} · {ago(item.created_at)}</div>
+        {item.signals?.length > 0 && <div className="chips">{item.signals.map((f) => <span key={f} className="chip">Đã gỡ {f}</span>)}</div>}
+      </div>
+      {!selecting && (
+        <div className="row-actions">
+          <button className="icon-btn press" onClick={onDownload} aria-label="Tải về"><DownloadIcon /></button>
+          <div className="menu-wrap" onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setMenu(false);
+          }} onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setMenu(false);
+              e.currentTarget.querySelector('button').focus();
+            }
+          }}>
+            <button className="icon-btn press" onClick={() => setMenu((m) => !m)} aria-label="Thêm" aria-expanded={menu}><DotsIcon /></button>
+            {menu && (
+              <div className="menu">
+                <button className="btn press" onClick={() => { setMenu(false); onRename(); }}><EditIcon /> Đổi tên</button>
+                <button className="btn press danger" onClick={() => { setMenu(false); onDelete(); }}><TrashIcon /> Xoá</button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const STAGE = {
+  queued: { art: 'f-sleepy', text: 'Đang chờ tới lượt' },
+  uploading: { art: 'w-insert', text: 'Đang tải lên' },
+  processing: { art: 'w-focus', text: 'Đang gỡ watermark' },
+  done: { art: 'w-done', text: 'Xong' },
+  error: { art: 'f-dizzy', text: 'Lỗi' },
+};
+
+function JobCard({ job }) {
+  const st = STAGE[job.status];
+  return (
+    <div className={'thumb-card job ' + job.status}>
+      <div className="thumb-box job-box">
+        <img key={st.art} className="job-face" src={art(st.art)} alt="" width="140" height="140" />
+      </div>
+      <div className="thumb-info">
+        <div className="tname">{job.name}</div>
+        <div className="tmeta">{jobLabel(job)}</div>
+        <Bar job={job} />
+      </div>
+    </div>
+  );
+}
+
+function jobLabel(job) {
+  if (job.error) return job.error;
+  if (job.status === 'queued' && job.position) return `Đang chờ · vị trí ${job.position}`;
+  if (job.status === 'uploading' && !job.local) return 'Đang lưu ảnh lên S3';
+  return STAGE[job.status].text;
+}
+
+function Bar({ job }) {
+  if (job.status === 'queued' || job.status === 'error') return null;
+  const percent = job.local ? Math.round(job.progress * 100) : undefined;
+  return <div className={'bar' + (job.local ? '' : ' indeterminate')} role="progressbar" aria-label={jobLabel(job)}
+    aria-valuenow={percent}><span style={job.local ? { transform: `scaleX(${job.progress})` } : undefined} /></div>;
+}
+
+function QueueView({ jobs, folders, onRetry, onClear }) {
+  const name = id => folders.find(f => f.id === id)?.name || '';
+  const active = jobs.filter(j => j.status !== 'error');
+  return (
+    <section>
+      <div className="section-head">
+        <div>
+          <h1>Hàng chờ</h1>
+          <p className="muted">{active.length ? `${active.length} ảnh đang chờ hoặc đang xử lý` : jobs.length ? 'Có ảnh cần tải lại' : 'Mọi ảnh đã xử lý xong'}</p>
+        </div>
+      </div>
+      {!jobs.length ? (
+        <Empty face="sleepy" title="Không có ảnh nào đang chờ" text="Khi tải ảnh lên, bạn có thể theo dõi tiến độ ở đây." />
+      ) : (
+        <ol className="queue">
+          {jobs.map((j, i) => {
+            const st = STAGE[j.status];
+            return (
+              <li key={j.id} className={'qrow enter ' + j.status} style={{ '--i': Math.min(i, 10) }}>
+                <img key={st.art} className="qface job-face" src={art(st.art)} alt="" width="56" height="56" />
+                <div className="qmain">
+                  <div className="tname">{j.name}</div>
+                  <div className="tmeta">{jobLabel(j)} · {name(j.folder_id)} · {fmtBytes(j.size)}</div>
+                  <Bar job={j} />
+                </div>
+                {j.status === 'error' ? <div className="retry-actions">
+                  <label className="btn press retry-file">Tải lại ảnh<input aria-label="Tải lại ảnh" type="file" accept="image/*"
+                    onChange={e => { onRetry(j, e.target.files); e.target.value = ''; }} /></label>
+                  <button className="icon-btn danger press" aria-label="Xoá mục lỗi" onClick={() => onClear(j)}><TrashIcon /></button>
+                </div> : j.local && <span className="qpct">{Math.round(j.progress * 100)}%</span>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+// Thoát nhanh hơn vào: đóng thì chạy 150ms rồi mới gỡ khỏi cây.
+function useExit() {
+  const [closing, setClosing] = useState(false);
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const exit = useCallback((fn) => {
+    if (timer.current !== null) return;
+    setClosing(true);
+    timer.current = setTimeout(fn, 150);
+  }, []);
+  return [closing, exit];
+}
+
+function Overlay({ label, closing, onCancel, children }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog ref={ref} aria-label={label} className={'overlay' + (closing ? ' closing' : '')}
+      onCancel={(e) => { e.preventDefault(); onCancel(); }}
+      onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+      {children}
+    </dialog>
+  );
+}
+
+function Preview({ item, onClose, onDownload, onRename, onDelete }) {
+  const [closing, exit] = useExit();
+  const close = useCallback(() => exit(onClose), [exit, onClose]);
+  return (
+    <Overlay label={item.name} closing={closing} onCancel={close}>
+      <div className="lightbox" onClick={(e) => e.stopPropagation()}>
+        <div className="lb-img"><SmartImg src={item.download_url} alt={item.name} /></div>
+        <div className="lb-bar">
+          <div><div className="tname">{item.name}</div><div className="tmeta">{item.width}×{item.height} · {fmtBytes(item.size)}</div></div>
+          <div className="bulk-actions">
+            <button className="btn primary press" onClick={onDownload}><DownloadIcon /> Tải về</button>
+            <button className="icon-btn press" onClick={onRename} aria-label="Đổi tên"><EditIcon /></button>
+            <button className="icon-btn danger press" onClick={onDelete} aria-label="Xoá"><TrashIcon /></button>
+            <button className="icon-btn press" onClick={close} aria-label="Đóng"><CloseIcon /></button>
+          </div>
+        </div>
+      </div>
+    </Overlay>
+  );
+}
+
+function DeleteModal({ items, onCancel, onConfirm }) {
+  const [holding, setHolding] = useState(false);
+  const [closing, exit] = useExit();
+  const timer = useRef(null);
+  const start = () => {
+    if (closing || timer.current !== null) return;
+    setHolding(true);
+    timer.current = setTimeout(() => exit(onConfirm), 1100);
+  };
+  const stop = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = null;
+    setHolding(false);
+  }, []);
+  useEffect(() => {
+    window.addEventListener('blur', stop);
+    return () => { clearTimeout(timer.current); window.removeEventListener('blur', stop); };
+  }, [stop]);
+  const cancel = () => exit(onCancel);
+  return (
+    <Overlay label="Xoá ảnh" closing={closing} onCancel={cancel}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <img src={art('f-surprised')} alt="" width="96" height="96" />
+        <h2>Xoá {items.length} ảnh?</h2>
+        <p className="muted">Ảnh sẽ bị xoá khỏi S3 và không khôi phục được.</p>
+        <div className="modal-actions">
+          <button className="btn press" onClick={cancel}>Huỷ</button>
+          <button className={'btn danger hold press' + (holding ? ' holding' : '')} onPointerDown={(e) => { if (e.button === 0) start(); }}
+            onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop} onBlur={stop}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) start(); }
+            }}
+            onKeyUp={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); stop(); } }}>
+            <span className="hold-fill" aria-hidden="true" />
+            <span className="hold-label">Giữ để xoá</span>
+          </button>
+        </div>
+      </div>
+    </Overlay>
+  );
+}
+
+function RenameModal({ items, onCancel, onSave }) {
+  const single = items.length === 1;
+  const base = single ? items[0].name.replace(/\.\w+$/, '') : 'anh';
+  const [v, setV] = useState(base);
+  const ext = (n) => (n.match(/\.\w+$/) || [''])[0];
+  const names = items.map((it, i) => (single ? v : `${v}-${String(i + 1).padStart(2, '0')}`) + ext(it.name));
+  const [closing, exit] = useExit();
+  const cancel = () => exit(onCancel);
+  return (
+    <Overlay label="Đổi tên ảnh" closing={closing} onCancel={cancel}>
+      <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); const m = Object.fromEntries(items.map((it, i) => [it.id, names[i]])); exit(() => onSave(m)); }}>
+        <img src={art('f-wink')} alt="" width="96" height="96" />
+        <h2>{single ? 'Đổi tên ảnh' : `Đổi tên ${items.length} ảnh`}</h2>
+        <input autoFocus value={v} onChange={(e) => setV(e.target.value.replace(/[\\/:*?"<>|]/g, ''))} aria-label="Tên mới" />
+        <p className="muted small">{single ? names[0] : `${names[0]}, ${names[1]}${names.length > 2 ? ', …' : ''}`}</p>
+        <div className="modal-actions">
+          <button type="button" className="btn press" onClick={cancel}>Huỷ</button>
+          <button className="btn primary press" disabled={!v.trim()}>Lưu</button>
+        </div>
+      </form>
+    </Overlay>
+  );
+}
+
+function Empty({ face, title, text }) {
+  return <div className="empty"><img src={art('f-' + face)} alt="" width="150" height="150" /><strong>{title}</strong><span className="muted">{text}</span></div>;
+}
+
+function Toasts({ toasts }) {
+  return (
+    <div className="toasts" aria-live="polite">
+      {toasts.map((t) => <div key={t.id} className={'toast' + (t.leaving ? ' leaving' : '')}><img src={art('f-' + t.face)} alt="" width="28" height="28" />{t.text}</div>)}
+    </div>
+  );
+}
+
+const I = (d) => function Icon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>; };
+const PlusIcon = I(<path d="M12 5v14M5 12h14" />);
+const BackIcon = I(<path d="M15 18l-6-6 6-6" />);
+const UploadIcon = I(<><path d="M12 16V4M7 9l5-5 5 5" /><path d="M5 20h14" /></>);
+const DownloadIcon = I(<><path d="M12 4v12M7 11l5 5 5-5" /><path d="M5 20h14" /></>);
+const EditIcon = I(<path d="M4 20h4L19 9l-4-4L4 16v4z" />);
+const TrashIcon = I(<><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13M9 7V4h6v3" /></>);
+const DotsIcon = I(<><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>);
+const CloseIcon = I(<path d="M6 6l12 12M18 6L6 18" />);
+const GridIcon = I(<><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></>);
+const ListIcon = I(<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" />);
