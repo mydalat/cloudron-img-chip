@@ -52,6 +52,58 @@
             "creationDate": "Tue, 01 Dec 2026 17:19:55 GMT",
             "ts": "Tue, 01 Dec 2026 17:19:55 GMT",
             "publishState": "published"
+        },
+        "0.2.1": {
+            "manifest": {
+                "id": "vn.chip.img",
+                "title": "img.chip",
+                "author": "mydalat",
+                "tagline": "Remove AI watermarks and AI metadata from images",
+                "description": "Internal tool that removes visible AI watermarks (MI-GAN inpainting) and AI provenance metadata (C2PA, EXIF/XMP, IPTC)\nfrom images with [remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks). Results are stored in an S3 bucket;\noriginals never leave the app's scratch area and are deleted as soon as a job ends.\n",
+                "changelog": "* Uploads are refused before any byte is stored when the Origin, size, disk space or S3 settings are wrong, and stop as soon as the size limit is passed; the interface sends at most three files at a time and warns before leaving the page while files are still being sent.\n* Variables set with cloudron env set now win over env.sh; a bad number in env.sh falls back to its default instead of stopping the app.\n* Jobs: a stuck image is stopped after JOB_TIMEOUT_S, worker processes end with the app, objects uploaded for a job that failed are removed, queued images keep their files during the hourly cleanup.\n* Interface: upload cards keep their place and turn into the image without a loading flash, dialogs fit small screens and return focus, larger touch targets on tablets, arrow keys in tabs, Vietnamese result labels.\n* CI: the secret-name gate also catches names with digits (S3_SECRET_KEY) and proves itself on a test image; every smoke check now fails the build when it is false.\n",
+                "postInstallMessage": "The app starts without S3 keys and shows \"S3 not configured\" until they are set:\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN S3_ACCESS_KEY=<access key> S3_SECRET_KEY=<secret key>\n```\n\nNon-secret settings (endpoint, bucket, limits) live in `/app/data/env.sh`. Restart the app after editing it.\n",
+                "icon": "file://logo.png",
+                "version": "0.2.1",
+                "upstreamVersion": "0.78.0",
+                "healthCheckPath": "/api/health",
+                "httpPort": 8000,
+                "addons": {
+                    "localstorage": {
+                        "sqlite": {
+                            "paths": [
+                                "/app/data/db/app.db"
+                            ]
+                        }
+                    },
+                    "proxyAuth": {},
+                    "scheduler": {
+                        "cleanup": {
+                            "schedule": "17 * * * *",
+                            "command": "/app/pkg/cleanup-tmp.sh"
+                        }
+                    }
+                },
+                "memoryLimit": 1610612736,
+                "manifestVersion": 2,
+                "minBoxVersion": "10.0.0",
+                "tags": [
+                    "image",
+                    "ai",
+                    "privacy"
+                ],
+                "packagerName": "mydalat",
+                "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "website": "https://github.com/wiltodelta/remove-ai-watermarks",
+                "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
+                "packageUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "mediaLinks": [
+                    "https://example.com/screenshot.png"
+                ],
+                "dockerImage": "ghcr.io/mydalat/cloudron-img-chip@sha256:77b432ff2571d6c86967cf0939990ec0490ef45d034797f3cdcfba4afc0639f9"
+            },
+            "creationDate": "Tue, 01 Dec 2026 18:00:41 GMT",
+            "ts": "Tue, 01 Dec 2026 18:00:41 GMT",
+            "publishState": "published"
         }
     }
 }
