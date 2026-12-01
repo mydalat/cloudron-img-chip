@@ -1,3 +1,6 @@
+[0.2.4]
+* Unsent images: sending them again opens their folder so the progress is visible, and every name is listed (the list scrolls when long).
+
 [0.2.3]
 * Queue: a pool killed for a timeout is remembered on the pool itself (an id could be reused by its replacement, which then was never replaced after a real crash); a job whose pool broke before it started goes back to the queue.
 * Unsent images: only files that never reached the server are listed; files that were travelling are checked against the server on the next visit, and the doubtful ones are listed apart. Sending them again skips files already in the folder.
