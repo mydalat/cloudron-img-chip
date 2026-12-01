@@ -32,6 +32,7 @@ log = logging.getLogger("img.queue")
 MSG_FAILED = "Xử lý ảnh lỗi, vui lòng tải lại ảnh."
 MSG_BROKEN = "Tiến trình xử lý bị dừng (thường do thiếu RAM), vui lòng tải lại ảnh."
 MSG_UPLOAD = "Không lưu được ảnh lên kho S3, vui lòng tải lại ảnh."
+MSG_TIMEOUT = "Ảnh quá thời gian xử lý, vui lòng tải lại ảnh."
 CONTENT_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
 
 
@@ -60,6 +61,10 @@ class _UploadFailed(Exception):
     pass
 
 
+class _Requeue(Exception):
+    """The job's worker was killed because another job in the same pool ran out of time: not this job's fault."""
+
+
 class JobQueue:
     def __init__(
         self,
@@ -80,6 +85,7 @@ class JobQueue:
         self.on_status = on_status or (lambda: None)
         self.job_timeout = job_timeout
         self.executor = executor_factory()
+        self._timed_out: set[int] = set()  # ids of pools killed because one of their jobs ran out of time
         self.busy = 0
         self.running: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
@@ -139,6 +145,7 @@ class JobQueue:
         if self.executor is not broken:
             return
         if kill:
+            self._timed_out.add(id(broken))
             stop_executor(broken)
         else:
             broken.shutdown(wait=False, cancel_futures=True)
@@ -150,22 +157,27 @@ class JobQueue:
         try:
             return await asyncio.wait_for(future, self.job_timeout)
         except TimeoutError:
-            # A stuck worker holds a slot for ever: kill the pool's processes and start a fresh pool.
+            # A stuck worker holds a slot for ever: kill the pool's processes and start a fresh pool. Other jobs that
+            # were running in that pool go back to the queue (see _Requeue); only this one is reported.
             self._replace_executor(ex, kill=True)
-            minutes = max(1, round(self.job_timeout / 60))
-            raise processor.ProcessingError(f"Ảnh xử lý quá {minutes} phút, vui lòng tải lại ảnh.") from None
+            raise processor.ProcessingError(MSG_TIMEOUT) from None
         except BrokenProcessPool:
+            if id(ex) in self._timed_out:
+                raise _Requeue from None
             self._replace_executor(ex)
             raise processor.ProcessingError(MSG_BROKEN) from None
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():  # type: ignore[union-attr]
                 raise  # the app is shutting down
+            if id(ex) in self._timed_out:
+                raise _Requeue from None
             # The pool was shut down under this job (replaced after another job broke it).
             raise processor.ProcessingError(MSG_BROKEN) from None
 
     async def _run(self, job: dict[str, Any]) -> None:
         job_id, work = job["id"], self.job_dir(job["id"])
         source = work / f"source.{job['ext']}"
+        requeued = False
         try:
             result = await self._process(job, source, work)
             self.db.update_job(job_id, status="uploading")
@@ -176,6 +188,12 @@ class JobQueue:
             log.info("job %s done", job_id)
         except asyncio.CancelledError:
             raise
+        except _Requeue:
+            # Back to the queue with its file and its place (seq is unchanged, so it is first again).
+            requeued = True
+            self.db.update_job(job_id, status="queued", started_at=None)
+            self._publish_job(job_id)
+            log.info("job %s requeued after another job's timeout", job_id)
         except processor.ProcessingError as exc:
             self._fail(job_id, str(exc), "processing")
         except _UploadFailed:
@@ -183,7 +201,8 @@ class JobQueue:
         except Exception as exc:  # noqa: BLE001 - any library failure becomes a job error, never a crash
             self._fail(job_id, MSG_FAILED, type(exc).__name__)
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            if not requeued:
+                shutil.rmtree(work, ignore_errors=True)
             self.running.pop(job_id, None)
             self.busy -= job["weight"]
             if not asyncio.current_task().cancelling():  # type: ignore[union-attr]
@@ -221,20 +240,23 @@ class JobQueue:
         for attempt, delay in enumerate((*self.upload_delays, None)):
             transfer = asyncio.ensure_future(asyncio.to_thread(put))
             try:
-                await asyncio.shield(transfer)
-                break
+                try:
+                    await asyncio.shield(transfer)
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("job %s upload attempt %d failed: %s", job["id"], attempt + 1, type(exc).__name__)
+                    if delay is None:
+                        await asyncio.to_thread(self._forget, storage, keys)  # the image may be stored without its thumbnail
+                        raise _UploadFailed from None
+                    await asyncio.sleep(delay)
             except asyncio.CancelledError:
-                # Shutting down mid-transfer: the thread finishes anyway, so wait for it and remove what it wrote.
-                with contextlib.suppress(Exception):
+                # Shutting down mid-transfer or between attempts: let the thread finish, then remove what it wrote.
+                with contextlib.suppress(BaseException):
                     await transfer
                 await asyncio.to_thread(self._forget, storage, keys)
                 raise
-            except Exception as exc:  # noqa: BLE001
-                log.warning("job %s upload attempt %d failed: %s", job["id"], attempt + 1, type(exc).__name__)
-                if delay is None:
-                    await asyncio.to_thread(self._forget, storage, keys)  # the image may be stored without its thumbnail
-                    raise _UploadFailed from None
-                await asyncio.sleep(delay)
         item = {
             "id": item_id, "folder_id": job["folder_id"], "name": name, "s3_key": key, "thumb_key": thumb_key,
             "size": result.size, "width": result.width, "height": result.height, "signals": result.signals,
