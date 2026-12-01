@@ -1,3 +1,12 @@
+[0.2.2]
+* Values set with cloudron env set that end in "=" (base64 padding) now reach the app unchanged.
+* A job that runs out of time no longer fails the other jobs of its worker pool: they go back to the queue in their place.
+* Uploads: the whole request body is capped even without Content-Length; broken or abandoned uploads get a clean 4xx; files over the limit are refused in the browser before sending, and a proxy error after an oversized upload is shown as "too large".
+* Images chosen but not sent when the page was closed are listed on the next visit, with a button to send them again into the same folder.
+* Upload cards hand over to server jobs without showing the same image twice; folder counts and queue order are exact.
+* Settings: zero, negative or non-numeric limits in env.sh fall back to their defaults.
+* CI: the secret-name gate matches any case and must fail its test image for that reason; a published version tag is never moved by later commits.
+
 [0.2.1]
 * Uploads are refused before any byte is stored when the Origin, size, disk space or S3 settings are wrong, and stop as soon as the size limit is passed; the interface sends at most three files at a time and warns before leaving the page while files are still being sent.
 * Variables set with cloudron env set now win over env.sh; a bad number in env.sh falls back to its default instead of stopping the app.
