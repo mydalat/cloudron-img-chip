@@ -70,6 +70,20 @@ def drain(events):
     return out
 
 
+def test_broker_close_ends_every_stream():
+    from app.events import Broker
+
+    async def scenario():
+        b = Broker()
+        q = b.subscribe()
+        b.publish("job", {"id": "j_1"})
+        b.close()
+        assert q.get_nowait().startswith("event: job") and q.get_nowait() is None
+        assert b.subscribe().get_nowait() is None  # a stream opened during shutdown ends at once
+
+    asyncio.run(scenario())
+
+
 @mock_aws
 def test_fifo_runs_exactly_slots_and_reports_positions(tmp_path):
     make_bucket()

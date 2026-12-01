@@ -130,6 +130,7 @@ def create_app(
         try:
             yield
         finally:
+            broker.close()
             sweeper.cancel()
             await queue.close()
 
@@ -340,9 +341,13 @@ def create_app(
                 yield ": connected\n\n"
                 while not await request.is_disconnected():
                     try:
-                        yield await asyncio.wait_for(q.get(), PING_SECONDS)
+                        message = await asyncio.wait_for(q.get(), PING_SECONDS)
                     except TimeoutError:
                         yield ": ping\n\n"
+                        continue
+                    if message is None:  # app shutting down
+                        return
+                    yield message
             finally:
                 broker.unsubscribe(q)
 

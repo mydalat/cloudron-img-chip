@@ -28,4 +28,4 @@ chown -R cloudron:cloudron "${DATA}" /tmp/aiimages
 
 exec gosu cloudron:cloudron "${VENV}/bin/uvicorn" app.main:app \
   --app-dir /app/code/server --host 0.0.0.0 --port 8000 \
-  --proxy-headers --forwarded-allow-ips '*' --no-server-header
+  --proxy-headers --forwarded-allow-ips '*' --no-server-header --timeout-graceful-shutdown 3
