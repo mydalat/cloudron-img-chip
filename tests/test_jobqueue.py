@@ -80,6 +80,8 @@ def test_fifo_runs_exactly_slots_and_reports_positions(tmp_path):
         views = [await q.submit(j) for j in jobs]
         assert [v["status"] for v in views] == ["processing", "processing", "queued", "queued", "queued"]
         assert [v["position"] for v in views[2:]] == [1, 2, 3]
+        queued_events = [m for m in drain(events) if '"queued"' in m]
+        assert len(queued_events) == 3 and all(m.startswith("event: job") for m in queued_events)
         await until(lambda: len(STARTED) == 2)
         assert STARTED == [jobs[0]["id"], jobs[1]["id"]]
         GATES[jobs[0]["id"]].set()

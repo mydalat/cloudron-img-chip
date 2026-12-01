@@ -57,9 +57,14 @@ wait_ready
 
 echo "=== scenario 2: fake S3 keys from the environment"
 D2="${WORK}/data2"; mkdir -p "${D2}"
-run "${D2}" -e S3_ACCESS_KEY=smoke-fake-access -e S3_SECRET_KEY=smoke-fake-secret
+run "${D2}" -e S3_ENDPOINT=http://s3.invalid -e S3_BUCKET=smoke -e S3_ACCESS_KEY=smoke-fake-access -e S3_SECRET_KEY=smoke-fake-secret
 wait_ready
 [[ "$(status_field s3_configured)" == true ]] && echo "status reports s3_configured=true"
+docker exec "${NAME}" test -s /app/data/db/app.db && echo "database migrated"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"name":"x"}' "http://127.0.0.1:${PORT}/api/folders")
+echo "POST without Origin: ${code}"; [[ "${code}" == 403 ]]
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://img.example.com' -H 'Content-Type: application/json' -d '{"name":"Smoke"}' "http://127.0.0.1:${PORT}/api/folders")
+echo "POST with the app Origin: ${code}"; [[ "${code}" == 201 ]]
 if docker logs "${NAME}" 2>&1 | grep -F 'smoke-fake-'; then echo "key value leaked to logs"; exit 1; fi
 no_errors
 

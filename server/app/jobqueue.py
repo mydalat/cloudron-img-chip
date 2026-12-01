@@ -65,9 +65,14 @@ class JobQueue:
     async def submit(self, job: dict[str, Any]) -> dict[str, Any]:
         """Register an uploaded job (its source file already in job_dir) and start what fits."""
         self.db.insert_job(job)
-        view = self.view(job["id"])
         await self.kick()
-        return self.view(job["id"]) or view
+        view = self.view(job["id"])
+        if view is not None and view["status"] == "queued":
+            # kick() announces jobs it starts; a job that waits is announced here, with its position.
+            self.broker.publish("job", view)
+            self.on_status()
+        assert view is not None
+        return view
 
     def view(self, job_id: str) -> dict[str, Any] | None:
         job = self.db.get_job(job_id)
