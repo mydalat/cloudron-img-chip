@@ -1,0 +1,97 @@
+name: build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  TRUFFLEHOG_VERSION: 3.100.1
+  TRUFFLEHOG_SHA256: b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69
+  IMAGE: local/cloudron-img-chip:ci
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Gate 1: no secret anywhere in the git history, on every push and pull request.
+      - name: Install gitleaks (pinned, checksum verified)
+        run: |
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "/tmp/${f}" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${f}"
+          echo "${GITLEAKS_SHA256}  /tmp/${f}" | sha256sum -c -
+          tar -xzf "/tmp/${f}" -C /usr/local/bin gitleaks
+          gitleaks version
+      - name: Scan git history with gitleaks
+        run: gitleaks git --config .gitleaks.toml --log-opts="--all" --redact --verbose --exit-code 1 .
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Build image
+        run: docker build -t "${IMAGE}" .
+
+      # Gate 3: the image runs like Cloudron runs it, with fake values only.
+      - name: Smoke test (Cloudron-like runtime)
+        run: test/smoke.sh "${IMAGE}"
+
+      # Gate 2a: no secret in the image filesystem.
+      - name: Install trufflehog (pinned, checksum verified)
+        run: |
+          f="trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL -o "/tmp/${f}" "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/${f}"
+          echo "${TRUFFLEHOG_SHA256}  /tmp/${f}" | sha256sum -c -
+          tar -xzf "/tmp/${f}" -C /usr/local/bin trufflehog
+          trufflehog --version
+      - name: Scan image with trufflehog
+        run: trufflehog docker --image "docker://${IMAGE}" --no-update --fail
+
+      # Gate 2b: no secret-looking ENV or ARG in the image config or build history.
+      - name: Check image history and config for secret-named variables
+        run: |
+          pattern='(ENV|ARG)[^\n]*[A-Z_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z_]*='
+          if docker history --no-trunc --format '{{.CreatedBy}}' "${IMAGE}" | grep -Ei "${pattern}"; then
+            echo "secret-named ENV/ARG in image history"; exit 1
+          fi
+          if docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" | grep -Ei '^[A-Z_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z_]*='; then
+            echo "secret-named variable in image config"; exit 1
+          fi
+          echo "no secret-named variables"
+
+      # Only after every gate passed, and only from main or a version tag.
+      - name: Push to GHCR
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          img="ghcr.io/${{ github.repository }}"
+          ver="$(jq -r .version CloudronManifest.json)"
+          sha="${GITHUB_SHA::7}"
+          for t in "${ver}" "${ver}-${sha}"; do
+            docker tag "${IMAGE}" "${img}:${t}"
+            docker push "${img}:${t}"
+          done
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${img}:${ver}-${sha}")"
+          echo "### Image" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${digest}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "digest: ${digest}"

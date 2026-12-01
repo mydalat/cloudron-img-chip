@@ -1,0 +1,25 @@
+# Secret scanning for this public package repository: gitleaks defaults plus rules for S3-style credentials
+# (20-character access key id, 40-character secret key).
+title = "cloudron-img-chip"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "s3-credential-assignment"
+description = "S3 access or secret key assigned to a variable or setting"
+regex = '''(?i)(?:s3|aws)?[_-]?(?:access[_-]?key(?:[_-]?id)?|secret[_-]?(?:access[_-]?)?key)["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{20,40})\b'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["access_key", "access-key", "accesskey", "secret_key", "secret-key", "secretkey", "secret_access_key"]
+
+[[rules]]
+id = "s3-access-key-id"
+description = "Bare 20-character S3 access key id"
+regex = '''\b([A-Z0-9]{20})\b'''
+secretGroup = 1
+entropy = 3.5
+
+  [[rules.allowlists]]
+  description = "lockfiles carry hashes and package ids, not credentials"
+  paths = ['''(^|/)package-lock\.json$''', '''(^|/)requirements\.lock$''']

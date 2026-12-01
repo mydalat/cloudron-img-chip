@@ -1,0 +1,7 @@
+*
+!server/
+!web/dist/
+!start.sh
+!cleanup-tmp.sh
+!env.sh.template
+server/**/__pycache__

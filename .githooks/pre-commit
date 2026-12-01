@@ -1,0 +1,6 @@
+#!/bin/bash
+# Blocks a commit when gitleaks finds a secret in the staged changes. Enable once per clone:
+#   git config core.hooksPath .githooks
+set -euo pipefail
+command -v gitleaks >/dev/null || { echo "pre-commit: gitleaks not found on PATH; install the version pinned in .github/workflows/build.yml" >&2; exit 1; }
+exec gitleaks git --pre-commit --staged --config .gitleaks.toml --redact --no-banner --exit-code 1 .

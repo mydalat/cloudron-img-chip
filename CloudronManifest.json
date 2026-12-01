@@ -1,0 +1,43 @@
+{
+  "id": "vn.chip.img",
+  "title": "img.chip",
+  "author": "mydalat",
+  "tagline": "Remove AI watermarks and AI metadata from images",
+  "description": "file://DESCRIPTION.md",
+  "changelog": "file://CHANGELOG",
+  "postInstallMessage": "file://POSTINSTALL.md",
+  "icon": "file://logo.png",
+  "version": "0.1.0",
+  "upstreamVersion": "0.78.0",
+  "healthCheckPath": "/api/health",
+  "httpPort": 8000,
+  "addons": {
+    "localstorage": {
+      "sqlite": {
+        "paths": [
+          "/app/data/db/app.db"
+        ]
+      }
+    },
+    "proxyAuth": {},
+    "scheduler": {
+      "cleanup": {
+        "schedule": "17 * * * *",
+        "command": "/app/pkg/cleanup-tmp.sh"
+      }
+    }
+  },
+  "memoryLimit": 1610612736,
+  "manifestVersion": 2,
+  "minBoxVersion": "10.0.0",
+  "tags": [
+    "image",
+    "ai",
+    "privacy"
+  ],
+  "packagerName": "mydalat",
+  "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
+  "website": "https://github.com/wiltodelta/remove-ai-watermarks",
+  "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
+  "packageUrl": "https://github.com/mydalat/cloudron-img-chip"
+}

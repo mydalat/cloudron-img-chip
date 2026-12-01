@@ -1,0 +1,2 @@
+[0.1.0]
+* Package skeleton: health and status endpoints, CI with secret scanning.

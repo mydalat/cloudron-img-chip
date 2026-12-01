@@ -1,0 +1,6 @@
+#!/bin/bash
+# Blocks a push when gitleaks finds a secret anywhere in the history of any local ref. The repository is public,
+# so this runs before anything reaches GitHub; CI repeats the scan but can only stop the image.
+set -euo pipefail
+command -v gitleaks >/dev/null || { echo "pre-push: gitleaks not found on PATH; install the version pinned in .github/workflows/build.yml" >&2; exit 1; }
+exec gitleaks git --config .gitleaks.toml --log-opts="--all" --redact --no-banner --exit-code 1 .
