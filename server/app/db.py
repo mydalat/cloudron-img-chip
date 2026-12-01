@@ -56,6 +56,9 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX jobs_status ON jobs(status, seq);
     """,
+    """
+    CREATE INDEX jobs_open ON jobs(seq) WHERE status != 'done';
+    """,
 ]
 
 ACTIVE = ("queued", "processing", "uploading")
@@ -213,6 +216,21 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall()
         return {r[0]: r[1] for r in rows}
+
+    def active_job_ids(self) -> list[str]:
+        with self.connect() as conn:
+            return [r[0] for r in conn.execute(
+                f"SELECT id FROM jobs WHERE status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)]
+
+    def finish_job(self, job_id: str, item: dict[str, Any]) -> None:
+        """Insert the item and mark its job done in one transaction: never an item without a done job, or the reverse."""
+        with self.tx() as conn:
+            conn.execute(
+                """INSERT INTO items (id, folder_id, name, s3_key, thumb_key, size, width, height, signals, created_at)
+                   VALUES (:id, :folder_id, :name, :s3_key, :thumb_key, :size, :width, :height, :signals, :created_at)""",
+                {**item, "signals": json.dumps(item["signals"], ensure_ascii=False)},
+            )
+            conn.execute("UPDATE jobs SET status = 'done', item_id = ?, finished_at = ? WHERE id = ?", (item["id"], now(), job_id))
 
     def fail_active_jobs(self, message: str) -> int:
         with self.tx() as conn:

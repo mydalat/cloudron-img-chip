@@ -121,7 +121,7 @@ def create_app(
             db, broker, s.tmp_dir, res.slots,
             storage_factory=lambda: state["storage"],
             executor_factory=executor_factory or (lambda: default_executor(res.slots, res.onnx_threads)),
-            on_status=publish_status,
+            on_status=publish_status, job_timeout=s.job_timeout_s,
         )
         state["queue"] = queue
         log.info("img.chip %s: %d slots (%d MB, %d CPUs), s3 %s, %d unfinished jobs failed at start-up",
@@ -137,7 +137,10 @@ def create_app(
     async def sweep_hourly() -> None:
         while True:
             await asyncio.sleep(3600)
-            housekeeping.sweep(state["settings"].tmp_dir, keep=list(state["queue"].running))
+            try:
+                housekeeping.sweep_unowned(state["db"], state["settings"].tmp_dir)
+            except Exception as exc:  # noqa: BLE001 - keep sweeping next hour
+                log.warning("hourly sweep failed: %s", type(exc).__name__)
 
     def status() -> dict[str, Any]:
         s: Settings = state["settings"]

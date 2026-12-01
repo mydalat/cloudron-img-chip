@@ -25,10 +25,7 @@ class Broker:
         """App shutdown: every open stream receives None and ends, so nothing waits on a live connection."""
         self._closed = True
         for q in list(self._clients):
-            try:
-                q.put_nowait(None)
-            except asyncio.QueueFull:
-                pass
+            _end(q)
         self._clients.clear()
 
     def unsubscribe(self, q: asyncio.Queue[str | None]) -> None:
@@ -41,4 +38,16 @@ class Broker:
             try:
                 q.put_nowait(message)
             except asyncio.QueueFull:
+                # Too slow to keep up: end its stream (None) so the browser reconnects and reads a fresh snapshot.
                 self._clients.discard(q)
+                _end(q)
+
+
+def _end(q: asyncio.Queue[str | None]) -> None:
+    """Queue the end-of-stream marker, dropping the backlog only when there is no room for it."""
+    try:
+        q.put_nowait(None)
+    except asyncio.QueueFull:
+        while not q.empty():
+            q.get_nowait()
+        q.put_nowait(None)

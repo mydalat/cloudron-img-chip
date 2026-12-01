@@ -2,7 +2,7 @@
 
 At start-up nothing can still be running, so unfinished jobs become errors and the whole scratch area is emptied.
 `python -m app.housekeeping` (Cloudron scheduler, hourly) and the app's own hourly task remove job directories older
-than an hour that no running job owns.
+than an hour, except those of jobs still queued or running according to the database: a long queue keeps its files.
 """
 
 from __future__ import annotations
@@ -28,16 +28,25 @@ def on_startup(db: Database, tmp_dir: Path) -> int:
 
 
 def sweep(tmp_dir: Path, keep: Iterable[str] = (), max_age: float = MAX_AGE_SECONDS) -> list[str]:
-    removed = []
+    removed: list[str] = []
     cutoff = time.time() - max_age
     keep = set(keep)
     if not tmp_dir.is_dir():
         return removed
     for child in tmp_dir.iterdir():
-        if child.name not in keep and child.stat().st_mtime < cutoff:
-            _remove(child)
-            removed.append(child.name)
+        try:
+            if child.name in keep or child.stat().st_mtime >= cutoff:
+                continue
+        except FileNotFoundError:  # a job finished and removed its directory meanwhile
+            continue
+        _remove(child)
+        removed.append(child.name)
     return removed
+
+
+def sweep_unowned(db: Database, tmp_dir: Path) -> list[str]:
+    """Sweep, keeping every directory whose job is still queued, processing or uploading."""
+    return sweep(tmp_dir, keep=db.active_job_ids())
 
 
 def _remove(path: Path) -> None:
@@ -48,5 +57,7 @@ def _remove(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    removed = sweep(Settings.from_env().tmp_dir)
+    settings = Settings.from_env()
+    db = Database(settings.db_path)
+    removed = sweep_unowned(db, settings.tmp_dir) if settings.db_path.exists() else sweep(settings.tmp_dir)
     print(f"housekeeping: removed {len(removed)} stale scratch entries")

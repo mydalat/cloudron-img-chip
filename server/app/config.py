@@ -5,10 +5,12 @@ S3 keys come only from the environment (`cloudron env set`); they are never logg
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 VERSION = "0.2.0"
 MAX_MEGAPIXELS = 25.0
@@ -16,14 +18,24 @@ HEAVY_MEGAPIXELS = 12.0
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 
 
-def _int(name: str, default: int) -> int:
+def _number(name: str, default: float, kind: type) -> Any:
+    """A wrong value in env.sh falls back to the default (logged by name, never by value) instead of stopping the app."""
     raw = os.environ.get(name, "").strip()
-    return int(raw) if raw else default
+    if not raw:
+        return default
+    try:
+        return kind(raw)
+    except ValueError:
+        logging.getLogger("img.config").warning("%s is not a number; using the default %s", name, default)
+        return default
+
+
+def _int(name: str, default: int) -> int:
+    return _number(name, default, int)
 
 
 def _float(name: str, default: float) -> float:
-    raw = os.environ.get(name, "").strip()
-    return float(raw) if raw else default
+    return _number(name, default, float)
 
 
 @dataclass(frozen=True)
@@ -39,6 +51,7 @@ class Settings:
     base_mb: int = 512
     slot_mb: int = 768
     slots_override: int | None = None
+    job_timeout_s: float = 300.0
     app_origin: str = ""
     tmp_dir: Path = Path("/tmp/aiimages")
     db_path: Path = Path("/app/data/db/app.db")
@@ -49,7 +62,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
-        slots = os.environ.get("SLOTS", "").strip()
+        slots = _int("SLOTS", 0)
         prefix = os.environ.get("S3_PREFIX", "").strip().lstrip("/")
         if prefix and not prefix.endswith("/"):
             prefix += "/"
@@ -64,7 +77,8 @@ class Settings:
             min_free_disk_gb=_float("MIN_FREE_DISK_GB", 3.0),
             base_mb=_int("BASE_MB", 512),
             slot_mb=_int("SLOT_MB", 768),
-            slots_override=int(slots) if slots else None,
+            slots_override=slots or None,
+            job_timeout_s=_float("JOB_TIMEOUT_S", 300.0),
             app_origin=os.environ.get("CLOUDRON_APP_ORIGIN", "").strip().rstrip("/"),
             tmp_dir=Path(os.environ.get("TMP_DIR", "/tmp/aiimages")),
             db_path=Path(os.environ.get("DB_PATH", "/app/data/db/app.db")),
