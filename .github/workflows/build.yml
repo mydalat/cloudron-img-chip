@@ -62,8 +62,22 @@ jobs:
           echo "${TRUFFLEHOG_SHA256}  /tmp/${f}" | sha256sum -c -
           tar -xzf "/tmp/${f}" -C /usr/local/bin trufflehog
           trufflehog --version
-      - name: Scan image with trufflehog
-        run: trufflehog docker --image "docker://${IMAGE}" --no-update --fail
+      # Whole image, base layers and third-party packages included: fail on any live (verified) credential or one whose
+      # verification errored. Unverified matches there are vendor fixtures and docs (dpkg md5sums, URI examples).
+      - name: Scan image with trufflehog (whole image, verified and unknown)
+        run: trufflehog docker --image "docker://${IMAGE}" --no-update --results=verified,unknown --fail
+      # Files this package adds to the image: fail on every match, verified or not.
+      - name: Scan package files in the image with trufflehog and gitleaks (all results)
+        run: |
+          out="$(mktemp -d)"
+          cid="$(docker create "${IMAGE}")"
+          for p in /app/pkg /app/code/server /app/code/web; do
+            mkdir -p "${out}$(dirname "${p}")"
+            docker cp "${cid}:${p}" "${out}${p}"
+          done
+          docker rm "${cid}" >/dev/null
+          trufflehog filesystem "${out}" --no-update --fail
+          gitleaks dir --config .gitleaks.toml --redact --no-banner --exit-code 1 "${out}"
 
       # Gate 2b: no secret-looking ENV or ARG in the image config or build history.
       - name: Check image history and config for secret-named variables
