@@ -1,7 +1,7 @@
 #!/bin/bash
 # smoke.sh: run the image the way Cloudron does and check it. Fake S3 values only, never real keys.
 #   test/smoke.sh <image>
-# Read-only root filesystem, tmpfs /run and /tmp, /app/data as a volume.
+# Read-only root filesystem, tmpfs /run and /tmp, /app/data as a volume. Every check fails the script when it is false.
 set -euo pipefail
 IMAGE="${1:?usage: test/smoke.sh <image>}"
 NAME=img-chip-smoke
@@ -10,6 +10,10 @@ WORK="$(mktemp -d)"
 cleanup() { docker rm -f "${NAME}" >/dev/null 2>&1 || true; sudo rm -rf "${WORK}" 2>/dev/null || true; }
 trap cleanup EXIT
 
+check() {  # check <description> <command...>
+  local what="$1"; shift
+  if "$@"; then echo "ok: ${what}"; else echo "FAIL: ${what}"; docker logs "${NAME}" 2>&1 | tail -40; exit 1; fi
+}
 run() {  # run <data dir> [extra docker args...]
   local data="$1"; shift
   docker rm -f "${NAME}" >/dev/null 2>&1 || true
@@ -29,43 +33,51 @@ wait_ready() {
   done
   echo "not ready after 60s"; docker logs "${NAME}" | tail -80; return 1
 }
-no_errors() {
-  docker logs "${NAME}" 2>&1 | grep -iE 'Traceback|read-only file system|permission denied' && return 1 || echo "no errors"
-}
+no_errors() { ! docker logs "${NAME}" 2>&1 | grep -iE 'Traceback|read-only file system|permission denied'; }
 status_field() { curl -s "http://127.0.0.1:${PORT}/api/status" | jq -r ".$1"; }
+app_env() { docker exec "${NAME}" sh -c 'tr "\0" "\n" < /proc/1/environ' | sed -n "s/^$1=//p"; }
+http_code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 
-echo "=== scenario 1: no S3 keys"
+echo "=== scenario 1: no S3 settings"
 D1="${WORK}/data1"; mkdir -p "${D1}"
 run "${D1}"
 wait_ready
-[[ "$(status_field s3_configured)" == false ]] && echo "status reports s3_configured=false"
-ui=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/")
-echo "UI /: ${ui}"; [[ "${ui}" == 200 ]]
-docker exec "${NAME}" test -f /app/data/db/app.db && echo "sqlite file exists"
-docker exec "${NAME}" test -f /app/data/env.sh && echo "env.sh created"
-docker exec "${NAME}" sh -c '! grep -E "^S3_(ACCESS|SECRET)_KEY" /app/data/env.sh' && echo "env.sh holds no key names"
-docker exec -u cloudron "${NAME}" sh -c 'echo x > /tmp/aiimages/probe && rm /tmp/aiimages/probe' && echo "/tmp/aiimages writable"
+check "status reports s3_configured=false" test "$(status_field s3_configured)" = false
+check "UI / answers 200" test "$(http_code "http://127.0.0.1:${PORT}/")" = 200
+check "sqlite file exists" docker exec "${NAME}" test -f /app/data/db/app.db
+check "env.sh created" docker exec "${NAME}" test -f /app/data/env.sh
+check "env.sh holds no key names" docker exec "${NAME}" sh -c '! grep -E "^S3_(ACCESS|SECRET)_KEY" /app/data/env.sh'
+check "/tmp/aiimages writable by the app user" docker exec -u cloudron "${NAME}" sh -c 'echo x > /tmp/aiimages/probe && rm /tmp/aiimages/probe'
 docker exec -u cloudron "${NAME}" sh -c 'df -h /tmp | tail -1'
-# The MI-GAN model loads offline from the read-only image as the app user.
-docker exec -u cloudron "${NAME}" /app/code/venv/bin/python -c "from remove_ai_watermarks.region_eraser import _MIGAN_REPO, _MIGAN_FILE; from huggingface_hub import hf_hub_download; import onnxruntime; onnxruntime.InferenceSession(hf_hub_download(_MIGAN_REPO, _MIGAN_FILE), providers=['CPUExecutionProvider']); print('MI-GAN loads offline')"
+check "MI-GAN loads offline as the app user" docker exec -u cloudron "${NAME}" /app/code/venv/bin/python -c "from remove_ai_watermarks.region_eraser import _MIGAN_REPO, _MIGAN_FILE; from huggingface_hub import hf_hub_download; import onnxruntime; onnxruntime.InferenceSession(hf_hub_download(_MIGAN_REPO, _MIGAN_FILE), providers=['CPUExecutionProvider'])"
 docker stats --no-stream --format 'memory at rest: {{.MemUsage}}' "${NAME}"
-no_errors
+check "no errors in the log" no_errors
 sum_before=$(sudo sha256sum "${D1}/env.sh")
 docker restart "${NAME}" >/dev/null
 wait_ready
-[[ "${sum_before}" == "$(sudo sha256sum "${D1}/env.sh")" ]] && echo "restart keeps env.sh"
+check "restart keeps env.sh" test "${sum_before}" = "$(sudo sha256sum "${D1}/env.sh")"
 
-echo "=== scenario 2: fake S3 keys from the environment"
+echo "=== scenario 2: S3 settings from the environment (cloudron env set) win over env.sh"
 D2="${WORK}/data2"; mkdir -p "${D2}"
-run "${D2}" -e S3_ENDPOINT=http://s3.invalid -e S3_BUCKET=smoke -e S3_ACCESS_KEY=smoke-fake-access -e S3_SECRET_KEY=smoke-fake-secret
+run "${D2}" -e S3_ENDPOINT=http://s3.invalid -e S3_BUCKET=smoke -e S3_ACCESS_KEY=smoke-fake-access -e S3_SECRET_KEY=smoke-fake-secret \
+  -e MAX_UPLOAD_MB=99
 wait_ready
-[[ "$(status_field s3_configured)" == true ]] && echo "status reports s3_configured=true"
-docker exec "${NAME}" test -s /app/data/db/app.db && echo "database migrated"
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"name":"x"}' "http://127.0.0.1:${PORT}/api/folders")
-echo "POST without Origin: ${code}"; [[ "${code}" == 403 ]]
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://img.example.com' -H 'Content-Type: application/json' -d '{"name":"Smoke"}' "http://127.0.0.1:${PORT}/api/folders")
-echo "POST with the app Origin: ${code}"; [[ "${code}" == 201 ]]
-if docker logs "${NAME}" 2>&1 | grep -F 'smoke-fake-'; then echo "key value leaked to logs"; exit 1; fi
-no_errors
+check "status reports s3_configured=true" test "$(status_field s3_configured)" = true
+check "environment beats the empty env.sh line" test "$(app_env S3_ENDPOINT)" = http://s3.invalid
+check "environment beats the env.sh default" test "$(app_env MAX_UPLOAD_MB)" = 99
+check "key values never reach the log" sh -c "! docker logs ${NAME} 2>&1 | grep -qF smoke-fake-"
+check "database migrated" docker exec "${NAME}" test -s /app/data/db/app.db
+check "POST without Origin is 403" test "$(http_code -X POST -H 'Content-Type: application/json' -d '{"name":"x"}' "http://127.0.0.1:${PORT}/api/folders")" = 403
+check "POST with the app Origin is 201" test "$(http_code -X POST -H 'Origin: https://img.example.com' -H 'Content-Type: application/json' -d '{"name":"Smoke"}' "http://127.0.0.1:${PORT}/api/folders")" = 201
+check "no errors in the log" no_errors
+
+echo "=== scenario 3: settings only in env.sh still apply"
+D3="${WORK}/data3"; mkdir -p "${D3}"
+printf 'S3_ENDPOINT=http://s3.from-file.invalid\nS3_BUCKET=from-file\nMAX_UPLOAD_MB=12\n' > "${D3}/env.sh"
+run "${D3}" -e S3_ACCESS_KEY=smoke-fake-access -e S3_SECRET_KEY=smoke-fake-secret
+wait_ready
+check "env.sh fills unset variables" test "$(app_env S3_BUCKET)" = from-file
+check "env.sh value for an unset limit applies" test "$(app_env MAX_UPLOAD_MB)" = 12
+check "status reports s3_configured=true" test "$(status_field s3_configured)" = true
 
 echo "SMOKE OK"

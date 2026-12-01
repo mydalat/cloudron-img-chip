@@ -10,10 +10,15 @@ mkdir -p "${DATA}/db" /tmp/aiimages
 if [[ ! -f "${DATA}/env.sh" ]]; then
   cp /app/pkg/env.sh.template "${DATA}/env.sh"
 fi
+# Precedence: a variable already in the environment (cloudron env set) wins; env.sh only fills in the ones not set.
+# Without this, an empty "S3_ENDPOINT=" line in env.sh would erase the value given with cloudron env set.
+declare -A preset=()
+while IFS='=' read -r -d '' name value; do preset["${name}"]="${value}"; done < <(env -0)
 set -a
 # shellcheck source=/dev/null
 source "${DATA}/env.sh"
 set +a
+for name in "${!preset[@]}"; do export "${name}=${preset[${name}]}"; done
 
 # Cloudron backs up the SQLite file listed in the manifest and requires it to exist.
 if [[ ! -f "${DATA}/db/app.db" ]]; then
