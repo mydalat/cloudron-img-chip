@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
+import { byFolder, forget, record, reconcile, withoutDuplicates } from './unsent.js';
 import { useLibrary } from './use-library.js';
 
 const MAX_UPLOADS = 3;
@@ -73,9 +74,12 @@ export default function App() {
   // Leaving the page while files are still travelling would lose them: let the browser ask first.
   const sending = localJobs.some(j => j.status === 'uploading' || j.status === 'queued');
   // The files not yet sent are recorded continuously (names and folder only), so a closed tab can offer them again.
-  useEffect(() => { rememberSending(localJobs, folders); }, [localJobs, folders]);
-  const [unsent, setUnsent] = useState(takeUnsent);
-  const saveUnsent = groups => { setUnsent(groups); storeUnsent(groups); };
+  useEffect(() => { writeList(SENDING_KEY, record(localJobs, folders)); }, [localJobs, folders]);
+  // Files left from the last visit. "sending" ones are checked against the server once the app knows its folders.
+  const [notes, setNotes] = useState(takeRecorded);
+  const changeNotes = fn => setNotes(prev => { const next = fn(prev); writeList(UNSENT_KEY, next); return next; });
+  const unsent = notes.filter(e => e.state === 'waiting');
+  const maybe = notes.filter(e => e.state === 'maybe');
   useEffect(() => {
     if (!sending) return;
     const ask = e => { e.preventDefault(); e.returnValue = ''; };
@@ -134,9 +138,9 @@ export default function App() {
       const created = stamp();
       setLocalJobs(js => [...js, { id, local: true, folder_id: folderId, name: file.name,
         size: file.size, status: 'queued', progress: 0, created_at: created }]);
-      waiting.current.push(() => (patch({ status: 'uploading' }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024)).then(async job => {
+      waiting.current.push(() => (patch({ status: 'uploading', started_at: new Date().toISOString() }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024)).then(async job => {
         placed.current.set(job.id, created);
-        setUnsent(prev => { if (!prev.length) return prev; const next = withoutSent(prev, folderId, [file]); storeUnsent(next); return next; });
+        changeNotes(prev => forget(prev, folderId, file.name));
         library.accept(job);
         forgetLocal(id);
         refresh();
@@ -147,6 +151,41 @@ export default function App() {
       }));
     }
     pump();
+  }
+
+  // Check the files left "sending" against the server: those that arrived are dropped, the rest are unsent, and if the
+  // server cannot be asked they are "maybe sent".
+  const checking = useRef(false);
+  useEffect(() => {
+    if (booting || checking.current || !notes.some(e => e.state === 'sending')) return;
+    checking.current = true;
+    (async () => {
+      let server = null;
+      try {
+        if (status?.s3_configured) {
+          const ids = [...new Set(notes.filter(e => e.state === 'sending').map(e => e.folder_id))].filter(id => folders.some(f => f.id === id));
+          const [{ jobs }, ...lists] = await Promise.all([request('jobs'), ...ids.map(id => request('folders/' + encodeURIComponent(id) + '/items'))]);
+          server = { jobs, items: lists.flatMap(l => l.items) };
+        }
+      } catch { server = null; }
+      changeNotes(prev => { const { unsent: u, maybe: m } = reconcile(prev, server, folders.map(f => f.id)); return [...u, ...m]; });
+      checking.current = false;
+    })();
+  }, [booting, notes, status, folders]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Picking files again from the notice skips those already in the folder since the visit that was left.
+  async function pickAgain(group, files) {
+    let server;
+    try {
+      const [{ jobs }, { items }] = await Promise.all([request('jobs'), request('folders/' + encodeURIComponent(group.folder_id) + '/items')]);
+      server = { jobs, items };
+    } catch (error) { report(error); return; }
+    const { send, skipped } = withoutDuplicates(Array.from(files), group.folder_id, group.since, server.jobs, server.items);
+    if (skipped.length) {
+      toast(`Bỏ qua ${skipped.length} ảnh đã có trong thư mục`, 'wink');
+      changeNotes(prev => skipped.reduce((list, f) => forget(list, group.folder_id, f.name), prev));
+    }
+    if (send.length) enqueue(group.folder_id, send);
   }
 
   const retry = (job, files) => enqueue(job.folder_id, files, job);
@@ -165,8 +204,8 @@ export default function App() {
         </header>
 
         <main className="body">
-          {unsent.length > 0 && <UnsentNotice groups={unsent} folders={folders} loaded={!booting}
-            onPick={(folderId, files) => enqueue(folderId, files)} onDismiss={() => saveUnsent([])} />}
+          {(unsent.length > 0 || maybe.length > 0) && <UnsentNotice unsent={unsent} maybe={maybe} folders={folders} loaded={!booting}
+            onPick={pickAgain} onDismiss={() => changeNotes(() => [])} />}
           <div className="view" key={tab === 'queue' ? 'queue' : openId || 'root'}>
           {status?.s3_configured === false ? (
             <Empty face="sleepy" title="Chưa cấu hình S3" text="Quản trị viên cần điền endpoint và bucket trong cấu hình ứng dụng, đặt khoá S3 bằng cloudron env set rồi khởi động lại ứng dụng." />
@@ -190,62 +229,47 @@ export default function App() {
   );
 }
 
-// Files still waiting or travelling, by folder: written on every change, read once on the next visit.
+// Files still waiting or travelling: recorded on every change (img.sending), carried to the next visit (img.unsent).
 const SENDING_KEY = 'img.sending';
 const UNSENT_KEY = 'img.unsent';
-function rememberSending(localJobs, folders) {
-  const groups = {};
-  for (const j of localJobs) {
-    if (j.status !== 'queued' && j.status !== 'uploading') continue;
-    const g = (groups[j.folder_id] ??= { folder_id: j.folder_id, folder_name: folders.find(f => f.id === j.folder_id)?.name || '', names: [] });
-    g.names.push(j.name);
-  }
+const readList = key => { try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; } };
+function writeList(key, list) {
   try {
-    const list = Object.values(groups);
-    if (list.length) localStorage.setItem(SENDING_KEY, JSON.stringify(list));
-    else localStorage.removeItem(SENDING_KEY);
+    if (list.length) localStorage.setItem(key, JSON.stringify(list));
+    else localStorage.removeItem(key);
   } catch { /* storage full or disabled: nothing to offer next time */ }
 }
-function storeUnsent(groups) {
-  try {
-    if (groups.length) localStorage.setItem(UNSENT_KEY, JSON.stringify(groups));
-    else localStorage.removeItem(UNSENT_KEY);
-  } catch { /* ignore */ }
-}
-function takeUnsent() {
-  const read = key => { try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; } };
-  const merged = {};
-  for (const g of [...read(UNSENT_KEY), ...read(SENDING_KEY)]) {
-    const m = (merged[g.folder_id] ??= { ...g, names: [] });
-    m.names = [...new Set([...m.names, ...g.names])];
-  }
-  const groups = Object.values(merged);
+// Entries of an earlier version were folder groups of names, all of which had not been sent.
+const asEntries = list => list.flatMap(e => e.names
+  ? e.names.map(name => ({ folder_id: e.folder_id, folder_name: e.folder_name, name, size: null, state: 'waiting', since: new Date(0).toISOString() }))
+  : [e]);
+function takeRecorded() {
+  const entries = asEntries([...readList(UNSENT_KEY), ...readList(SENDING_KEY)]);
   try { localStorage.removeItem(SENDING_KEY); } catch { /* ignore */ }
-  storeUnsent(groups);
-  return groups;
-}
-function withoutSent(groups, folderId, files) {
-  const sent = new Set(files.map(f => f.name));
-  return groups.map(g => g.folder_id !== folderId ? g : { ...g, names: g.names.filter(n => !sent.has(n)) }).filter(g => g.names.length);
+  writeList(UNSENT_KEY, entries);
+  return entries;
 }
 
-function UnsentNotice({ groups, folders, loaded, onPick, onDismiss }) {
-  const total = groups.reduce((n, g) => n + g.names.length, 0);
+function UnsentNotice({ unsent, maybe, folders, loaded, onPick, onDismiss }) {
+  const exists = id => !loaded || folders.some(f => f.id === id); // hide the button only once the folder is known to be gone
+  const list = g => `«${g.folder_name || 'Thư mục'}»: ${g.names.slice(0, 5).join(', ')}${g.names.length > 5 ? `, và ${g.names.length - 5} ảnh khác` : ''}`;
+  const groupRow = g => (
+    <div key={g.folder_id} className="unsent-group">
+      <span className="tmeta">{list(g)}</span>
+      {exists(g.folder_id) && <label className="btn primary press retry-file">Tải lại ảnh<input type="file" accept="image/*" multiple
+        aria-label={`Tải lại ảnh vào «${g.folder_name}»`} onChange={e => { onPick(g, Array.from(e.target.files)); e.target.value = ''; }} /></label>}
+    </div>
+  );
+  const groups = byFolder(unsent);
+  const doubtful = byFolder(maybe);
   return (
     <section className="unsent" aria-label="Ảnh chưa gửi">
       <img src={art('f-curious')} alt="" width="56" height="56" />
       <div className="unsent-main">
-        <strong>{total} ảnh chưa gửi khi bạn rời trang</strong>
-        {groups.map(g => {
-          const exists = !loaded || folders.some(f => f.id === g.folder_id); // hide only once the folder is known to be gone
-          return (
-            <div key={g.folder_id} className="unsent-group">
-              <span className="tmeta">«{g.folder_name || 'Thư mục'}»: {g.names.slice(0, 5).join(', ')}{g.names.length > 5 ? `, và ${g.names.length - 5} ảnh khác` : ''}</span>
-              {exists && <label className="btn primary press retry-file">Tải lại ảnh<input type="file" accept="image/*" multiple
-                aria-label={`Tải lại ảnh vào «${g.folder_name}»`} onChange={e => { onPick(g.folder_id, e.target.files); e.target.value = ''; }} /></label>}
-            </div>
-          );
-        })}
+        {groups.length > 0 && <strong>{unsent.length} ảnh chưa gửi khi bạn rời trang</strong>}
+        {groups.map(groupRow)}
+        {doubtful.length > 0 && <strong>{maybe.length} ảnh có thể đã gửi, kiểm thư mục trước khi tải lại</strong>}
+        {doubtful.map(groupRow)}
       </div>
       <button className="btn press" onClick={onDismiss}>Bỏ qua</button>
     </section>
