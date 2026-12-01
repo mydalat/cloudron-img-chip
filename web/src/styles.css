@@ -300,8 +300,6 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   .section-head.sticky { margin: -16px -12px 14px; padding: 12px; }
   .folder-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  .btn { height: 48px; }
-  .seg.small .seg-btn { height: 46px; }
   .icon-btn { width: 40px; height: 40px; }
   .icon-btn::after { content: ""; position: absolute; inset: -2px; }
   .new input, .modal input { font-size: 16px; }
@@ -318,6 +316,9 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   .btn, .seg-btn, .brand, .menu button, .check-all { min-width: 44px; min-height: 44px; }
   /* Tab trong cụm nhỏ đã đủ 44 px vùng chạm: bỏ đệm dọc của vỏ để cụm không cao hơn nút bên cạnh */
   .seg.small { padding-block: 0; }
+  /* Màn cảm ứng: nút cao 48 px; tab cụm nhỏ 46 px để viền ngoài cụm cũng 48 px */
+  .btn { height: 48px; }
+  .seg.small .seg-btn { height: 46px; }
   .check { width: 44px; height: 44px; left: 2px; top: 2px; }
   .check span { inset: 9px; }
   .thumb-list .check { margin-top: -22px; left: 0; }
