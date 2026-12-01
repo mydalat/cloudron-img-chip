@@ -63,7 +63,7 @@ class _UploadFailed(Exception):
 
 
 class _Requeue(Exception):
-    """The job's worker was killed because another job in the same pool ran out of time: not this job's fault."""
+    """The job could not run through no fault of its own; the message says why (logged, never shown)."""
 
 
 class JobQueue:
@@ -161,7 +161,7 @@ class JobQueue:
         except (BrokenProcessPool, RuntimeError):
             # The pool broke before this job reached it (shutdown or a dead worker): not this job's fault.
             self._replace_executor(ex)
-            raise _Requeue from None
+            raise _Requeue("pool broke before the job started") from None
         try:
             return await asyncio.wait_for(future, self.job_timeout)
         except TimeoutError:
@@ -171,14 +171,14 @@ class JobQueue:
             raise processor.ProcessingError(MSG_TIMEOUT) from None
         except BrokenProcessPool:
             if ex in self._timed_out:
-                raise _Requeue from None
+                raise _Requeue("pool killed after another job's timeout") from None
             self._replace_executor(ex)
             raise processor.ProcessingError(MSG_BROKEN) from None
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():  # type: ignore[union-attr]
                 raise  # the app is shutting down
             if ex in self._timed_out:
-                raise _Requeue from None
+                raise _Requeue("pool killed after another job's timeout") from None
             # The pool was shut down under this job (replaced after another job broke it).
             raise processor.ProcessingError(MSG_BROKEN) from None
 
@@ -196,12 +196,12 @@ class JobQueue:
             log.info("job %s done", job_id)
         except asyncio.CancelledError:
             raise
-        except _Requeue:
+        except _Requeue as why:
             # Back to the queue with its file and its place (seq is unchanged, so it is first again).
             requeued = True
             self.db.update_job(job_id, status="queued", started_at=None)
             self._publish_job(job_id)
-            log.info("job %s requeued after another job's timeout", job_id)
+            log.info("job %s requeued: %s", job_id, why)
         except processor.ProcessingError as exc:
             self._fail(job_id, str(exc), "processing")
         except _UploadFailed:

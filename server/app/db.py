@@ -59,6 +59,10 @@ MIGRATIONS: list[str] = [
     """
     CREATE INDEX jobs_open ON jobs(seq) WHERE status != 'done';
     """,
+    """
+    ALTER TABLE jobs ADD COLUMN client_upload_id TEXT;
+    CREATE INDEX jobs_client_upload ON jobs(client_upload_id) WHERE client_upload_id IS NOT NULL;
+    """,
 ]
 
 ACTIVE = ("queued", "processing", "uploading")
@@ -182,9 +186,9 @@ class Database:
     def insert_job(self, job: dict[str, Any]) -> None:
         with self.tx() as conn:
             conn.execute(
-                """INSERT INTO jobs (id, folder_id, name, size, megapixels, weight, ext, status, created_at)
-                   VALUES (:id, :folder_id, :name, :size, :megapixels, :weight, :ext, 'queued', :created_at)""",
-                job,
+                """INSERT INTO jobs (id, folder_id, name, size, megapixels, weight, ext, status, created_at, client_upload_id)
+                   VALUES (:id, :folder_id, :name, :size, :megapixels, :weight, :ext, 'queued', :created_at, :client_upload_id)""",
+                {"client_upload_id": None, **job},
             )
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
@@ -210,6 +214,16 @@ class Database:
         """Every unfinished job and every error not dismissed, oldest first."""
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM jobs WHERE status != 'done' ORDER BY seq").fetchall()
+        return [dict(r) for r in rows]
+
+    def jobs_by_client_ids(self, ids: list[str]) -> list[dict[str, Any]]:
+        """Every job (any status) uploaded with one of these browser-side upload ids."""
+        if not ids:
+            return []
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM jobs WHERE client_upload_id IN ({','.join('?' * len(ids))}) ORDER BY seq", ids
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def count_jobs(self) -> dict[str, int]:

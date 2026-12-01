@@ -30,13 +30,18 @@ class ClientGone(Exception):
     """The browser closed the connection before the upload finished."""
 
 
-async def receive_file(request: Request, dest: Path, limit: int) -> tuple[str, int]:
-    """Write the `file` part to `dest`; return (client file name, bytes written)."""
+SMALL_FIELDS = {b"client_upload_id"}
+SMALL_FIELD_MAX = 64
+
+
+async def receive_file(request: Request, dest: Path, limit: int) -> tuple[str, int, dict[str, str]]:
+    """Write the `file` part to `dest`; return (client file name, bytes written, small text fields)."""
     ctype, params = parse_options_header(request.headers.get("content-type"))
     boundary = params.get(b"boundary")
     if ctype != b"multipart/form-data" or not boundary:
         raise BadUpload
-    state = {"field": b"", "value": b"", "headers": {}, "out": None, "done": False, "name": "", "written": 0}
+    state = {"field": b"", "value": b"", "headers": {}, "out": None, "done": False, "name": "", "written": 0,
+             "part": None, "fields": {}}
 
     def on_part_begin() -> None:
         state["headers"] = {}
@@ -57,11 +62,20 @@ async def receive_file(request: Request, dest: Path, limit: int) -> tuple[str, i
 
     def on_headers_finished() -> None:
         _, disp = parse_options_header(state["headers"].get(b"content-disposition"))
+        state["part"] = None
         if disp.get(b"name") == b"file" and not state["done"] and state["out"] is None:
             state["name"] = disp.get(b"filename", b"").decode("utf-8", "replace")
             state["out"] = dest.open("wb")
+        elif disp.get(b"name") in SMALL_FIELDS:
+            state["part"] = disp[b"name"].decode()
+            state["fields"][state["part"]] = b""
 
     def on_part_data(data: bytes, start: int, end: int) -> None:
+        if state["part"] is not None:
+            state["fields"][state["part"]] += data[start:end]
+            if len(state["fields"][state["part"]]) > SMALL_FIELD_MAX:
+                raise BadUpload
+            return
         if state["out"] is None:
             return
         state["written"] += end - start
@@ -98,4 +112,5 @@ async def receive_file(request: Request, dest: Path, limit: int) -> tuple[str, i
             state["out"].close()
     if not state["done"]:
         raise BadUpload
-    return state["name"], state["written"]
+    fields = {k: v.decode("utf-8", "replace") for k, v in state["fields"].items()}
+    return state["name"], state["written"], fields

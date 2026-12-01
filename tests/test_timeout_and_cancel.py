@@ -17,7 +17,8 @@ from tests.test_jobqueue import GATES, gated_process, make_job, setup, until
 
 
 @mock_aws
-def test_timeout_requeues_the_other_jobs_of_the_killed_pool(tmp_path):
+def test_timeout_requeues_the_other_jobs_of_the_killed_pool(tmp_path, caplog):
+    caplog.set_level("INFO", logger="img.queue")
     make_bucket()
     s = settings(tmp_path)
     db = Database(s.db_path)
@@ -40,6 +41,7 @@ def test_timeout_requeues_the_other_jobs_of_the_killed_pool(tmp_path):
         assert db.get_job(stuck["id"])["error"] == MSG_TIMEOUT
         await until(lambda: db.get_job(innocent["id"])["status"] == "done", timeout=20)
         assert db.get_job(innocent["id"])["error"] is None
+        assert "requeued: pool killed after another job's timeout" in caplog.text
         assert q.busy == 0 and not q.job_dir(innocent["id"]).exists()
         await q.close()
 

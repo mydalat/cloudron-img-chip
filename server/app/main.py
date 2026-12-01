@@ -38,6 +38,7 @@ from .views import folder_view, item_view
 log = logging.getLogger("img.api")
 
 NAME_MAX = 120
+CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")  # browser-side upload id (a UUID)
 BATCH_MAX = 500  # ids per rename/delete request; the interface sends larger selections in several requests
 PING_SECONDS = 15
 FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "HEIF": "heic", "AVIF": "avif"}
@@ -239,7 +240,7 @@ def create_app(
         raw = work / "upload"
         try:
             try:
-                filename, written = await receive_file(request, raw, limit)
+                filename, written, fields = await receive_file(request, raw, limit)
             except UploadTooLarge:
                 raise too_large from None
             except BadUpload:
@@ -253,9 +254,13 @@ def create_app(
             shutil.rmtree(work, ignore_errors=True)
             raise
         name = clean_name(filename) or f"anh.{ext}"
+        client_upload_id = fields.get("client_upload_id") or None
+        if client_upload_id is not None and not CLIENT_ID.fullmatch(client_upload_id):
+            shutil.rmtree(work, ignore_errors=True)
+            raise ApiError(422, "invalid", "Mã lượt tải không hợp lệ.")
         res: Resources = state["resources"]
         job = {"id": job_id, "folder_id": folder_id, "name": name, "size": written, "megapixels": round(megapixels, 2),
-               "weight": job_weight(megapixels, res.slots), "ext": ext, "created_at": now()}
+               "weight": job_weight(megapixels, res.slots), "ext": ext, "created_at": now(), "client_upload_id": client_upload_id}
         log.info("job %s queued (%.1f MP)", job_id, megapixels)
         return await state["queue"].submit(job)
 
@@ -275,12 +280,20 @@ def create_app(
         return FORMATS[fmt], megapixels
 
     @app.get("/api/jobs")
-    def list_jobs() -> dict[str, Any]:
+    def list_jobs(client_upload_id: str | None = None) -> dict[str, Any]:
+        """Unfinished jobs and errors; with ?client_upload_id=a,b: the jobs (any status, done included) of those uploads."""
         q: JobQueue = state["queue"]
         positions = q.positions()
         from .views import job_view
 
-        return {"jobs": [job_view(j, positions.get(j["id"])) for j in state["db"].visible_jobs()]}
+        if client_upload_id is not None:
+            ids = [i for i in client_upload_id.split(",") if i]
+            if len(ids) > BATCH_MAX or not all(CLIENT_ID.fullmatch(i) for i in ids):
+                raise ApiError(422, "invalid", "Danh sách mã lượt tải không hợp lệ.")
+            rows = state["db"].jobs_by_client_ids(ids)
+        else:
+            rows = state["db"].visible_jobs()
+        return {"jobs": [job_view(j, positions.get(j["id"])) for j in rows]}
 
     @app.delete("/api/jobs/{job_id}", status_code=204, dependencies=mutating)
     def dismiss_job(job_id: str) -> Response:
