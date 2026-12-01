@@ -211,6 +211,10 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .bulk-bar { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 20; display: flex; align-items: center; gap: 16px; padding: 10px 10px 10px 18px; border-radius: 18px; background: var(--ink); color: #fff; box-shadow: 0 16px 40px rgba(16,24,40,.3); transform: translate(-50%, 160%); transition: transform var(--dur-fast) var(--ease-out); font-size: 14px; }
 .bulk-bar:not(.show) { visibility: hidden; transition: transform var(--dur-fast) var(--ease-out), visibility 0s linear var(--dur-fast); }
 .bulk-bar.show { transform: translate(-50%, 0); transition: transform 260ms var(--ease-drawer); }
+/* left: 50% chỉ chừa nửa viewport cho bề rộng tự co: đặt bề rộng theo nội dung để thanh luôn một hàng */
+.bulk-bar { width: max-content; max-width: calc(100vw - 24px); }
+.bulk-bar > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.bulk-actions { flex: none; }
 
 .bulk-bar .btn {
   --button-face: linear-gradient(#393b40, #323439);
@@ -305,7 +309,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   .new input, .modal input { font-size: 16px; }
   .crumbs > div { min-width: 0; }
   .tmeta { font-size: 12px; }
-  .bulk-bar { left: 12px; right: 12px; transform: translateY(160%); justify-content: space-between; }
+  .bulk-bar { left: 12px; right: 12px; width: auto; max-width: none; transform: translateY(160%); justify-content: space-between; }
   .bulk-bar.show { transform: none; }
   .bulk-bar .btn { width: 48px; padding: 0; justify-content: center; }
   .lightbox { border-radius: 20px; }

@@ -1,6 +1,7 @@
 [0.2.7]
 * Trên điện thoại và máy tính bảng cảm ứng, mọi nút cao 48 px cho dễ chạm.
 * Trong thư mục, cụm nút chuyển lưới/danh sách và nút «Chọn» bên cạnh giờ cao bằng nhau (44 px trên máy tính dùng chuột, 48 px trên điện thoại và máy tính bảng cảm ứng), nên hai mép trên dưới thẳng hàng; mỗi nút vẫn đủ lớn để chạm bằng ngón tay.
+* Trên khổ màn hình cỡ máy tính bảng (khoảng 721–900 px), thanh chọn nhiều ảnh không còn đẩy dòng «… ảnh đã chọn» xuống hai dòng: thanh giữ một hàng, cao như trên máy tính, các nút vẫn hiện chữ.
 * Trên điện thoại, khoảng cách giữa các thẻ ảnh nới từ 10 lên 12 px cho đều với lề hai bên.
 
 [0.2.6]
