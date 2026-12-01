@@ -78,6 +78,13 @@ def test_chunked_body_is_capped_even_outside_the_file_part(client):
     assert reads <= (1024 * 1024 + 64 * 1024) // CHUNK + 2
 
 
+def test_too_many_part_headers_is_a_clean_422(client):
+    head = b"--xyz\r\n" + b"".join(b"X-H%d: v\r\n" % n for n in range(20)) + b"Content-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\n"
+    messages = [{"type": "http.request", "body": head + b"x" * 10 + b"\r\n--xyz--\r\n", "more_body": False}]
+    assert post(client, [ORIGIN, CTYPE], messages=messages)[0] == 422
+    assert list(client.tmp.iterdir()) == []
+
+
 def test_garbage_multipart_is_a_clean_422(client, caplog):
     messages = [{"type": "http.request", "body": b"this is not multipart at all\r\n--xyz\r\nbroken", "more_body": False}]
     assert post(client, [ORIGIN, CTYPE], messages=messages)[0] == 422

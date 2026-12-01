@@ -15,6 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 
 HEADER_ALLOWANCE = 64 * 1024  # multipart boundaries, part headers and small fields on top of the file itself
 PART_HEADER_MAX = 8 * 1024  # one part header line
+PART_HEADER_COUNT = 8  # header lines per part (Content-Disposition, Content-Type, a few more)
 
 
 class UploadTooLarge(Exception):
@@ -78,7 +79,7 @@ async def receive_file(request: Request, dest: Path, limit: int) -> tuple[str, i
         "on_part_begin": on_part_begin, "on_header_field": on_header_field, "on_header_value": on_header_value,
         "on_header_end": on_header_end, "on_headers_finished": on_headers_finished,
         "on_part_data": on_part_data, "on_part_end": on_part_end,
-    })
+    }, max_header_count=PART_HEADER_COUNT, max_header_size=PART_HEADER_MAX)
     total = 0
     try:
         # The whole body counts, not only the file: a chunked request has no Content-Length to check beforehand.
