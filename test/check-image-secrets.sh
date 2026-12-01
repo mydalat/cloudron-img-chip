@@ -2,24 +2,25 @@
 # check-image-secrets.sh: fail when an image's build history or config carries a secret-named variable.
 #   test/check-image-secrets.sh <image>
 #   test/check-image-secrets.sh --self-test     prove the patterns catch the names this app uses (S3_SECRET_KEY…)
-# Names are upper case with digits and underscores; build-arg values also show up as "RUN |N NAME=value" in history.
+# Names may use any case, digits and underscores; build-arg values also show up as "RUN |N NAME=value" in history.
 set -euo pipefail
 NAME='[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*='
 HISTORY_RE="^(ENV|ARG)[[:space:]].*\b${NAME}|^RUN \|[0-9]+ .*\b${NAME}"
 CONFIG_RE="^${NAME}"
 
-history_hits() { grep -E "${HISTORY_RE}" || true; }
-config_hits() { grep -E "${CONFIG_RE}" || true; }
+history_hits() { grep -Ei "${HISTORY_RE}" || true; }
+config_hits() { grep -Ei "${CONFIG_RE}" || true; }
 
 if [[ "${1:-}" == --self-test ]]; then
   fail=0
-  for line in 'ENV S3_SECRET_KEY=x' 'ARG S3_ACCESS_KEY=abc' 'RUN |1 GH_TOKEN=x /bin/sh -c true' 'ENV DB_PASSWORD=x API_KEY2=y'; do
+  for line in 'ENV S3_SECRET_KEY=x' 'ARG S3_ACCESS_KEY=abc' 'RUN |1 GH_TOKEN=x /bin/sh -c true' 'ENV DB_PASSWORD=x API_KEY2=y' 'ARG github_token=x' 'env s3_secret_key=x'; do
     [[ -n "$(printf '%s\n' "${line}" | history_hits)" ]] || { echo "self-test: history pattern missed: ${line}"; fail=1; }
   done
   for line in 'ENV HF_HOME=/app/code/models' 'ENV HF_HUB_OFFLINE=1' 'RUN |1 YQVERSION=4.53.6 /bin/bash -c curl'; do
     [[ -z "$(printf '%s\n' "${line}" | history_hits)" ]] || { echo "self-test: history pattern false positive: ${line}"; fail=1; }
   done
   [[ -n "$(printf 'S3_SECRET_KEY=x\n' | config_hits)" ]] || { echo "self-test: config pattern missed S3_SECRET_KEY"; fail=1; }
+  [[ -n "$(printf 'api_token=x\n' | config_hits)" ]] || { echo "self-test: config pattern missed a lower-case name"; fail=1; }
   [[ -z "$(printf 'HF_HUB_DISABLE_TELEMETRY=1\nPATH=/usr/bin\n' | config_hits)" ]] || { echo "self-test: config pattern false positive"; fail=1; }
   [[ "${fail}" == 0 ]] && echo "self-test passed"
   exit "${fail}"
@@ -30,7 +31,7 @@ hits="$(docker history --no-trunc --format '{{.CreatedBy}}' "${IMAGE}" | sed -E 
 env_hits="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" | config_hits)"
 if [[ -n "${hits}${env_hits}" ]]; then
   # Print names only, never values.
-  printf '%s\n%s\n' "${hits}" "${env_hits}" | grep -oE "\b${NAME}" | sort -u | sed 's/=$//; s/^/secret-named variable: /'
+  printf '%s\n%s\n' "${hits}" "${env_hits}" | grep -oEi "\b${NAME}" | sort -u | sed 's/=$//; s/^/secret-named variable: /'
   exit 1
 fi
 echo "no secret-named variables in ${IMAGE}"

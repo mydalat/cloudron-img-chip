@@ -95,7 +95,9 @@ jobs:
         run: |
           test/check-image-secrets.sh --self-test
           printf 'FROM %s\nENV S3_SECRET_KEY=selftest-not-a-key\n' "${IMAGE}" | docker build -q -t local/secret-gate-selftest - >/dev/null
-          if test/check-image-secrets.sh local/secret-gate-selftest; then echo "gate did not stop an image with S3_SECRET_KEY"; exit 1; fi
+          # The test image must fail the gate for the right reason, not because the script broke.
+          if out="$(test/check-image-secrets.sh local/secret-gate-selftest)"; then echo "gate did not stop an image with S3_SECRET_KEY"; exit 1; fi
+          grep -qx 'secret-named variable: S3_SECRET_KEY' <<<"${out}" || { echo "gate failed for another reason:"; echo "${out}"; exit 1; }
           docker rmi -f local/secret-gate-selftest >/dev/null
           test/check-image-secrets.sh "${IMAGE}"
 
