@@ -4,13 +4,14 @@
 #   S3_OFF=1 server/dev.sh   no S3 at all: /api/status reports s3_configured=false (the "S3 not configured" screen)
 #   DEV_RELOAD=1 server/dev.sh   restart the API when server/app changes (off by default: a reload waits on open
 #                                event streams; shutdown is capped at 3 s either way)
-# Env overrides: API_PORT, S3_PORT, ORIGIN, SLOTS, VENV. The S3 server keeps objects in memory only, so the local
-# database is reset on every start to stay consistent with it.
+# Env overrides: API_PORT, S3_PORT, ORIGIN, SLOTS, VENV. State lives in .dev-<API_PORT>/; the S3 server keeps objects in
+# memory only, so that stack's database is reset on every start to stay consistent with it. Other ports are untouched.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VENV="${VENV:-${ROOT}/.venv}"
-DEV="${ROOT}/.dev"
 API_PORT="${API_PORT:-8000}"
+# State per API port: several dev stacks (people, agents, test runs) never touch each other's database or scratch.
+DEV="${ROOT}/.dev-${API_PORT}"
 S3_PORT="${S3_PORT:-9000}"
 
 S3_OFF="${S3_OFF:-0}"
