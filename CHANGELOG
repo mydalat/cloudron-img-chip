@@ -1,2 +1,5 @@
+[0.2.0]
+* Backend: folders, uploads, FIFO processing queue with RAM- and CPU-based slots, S3 storage, server-sent events.
+
 [0.1.0]
 * Package skeleton: health and status endpoints, CI with secret scanning.

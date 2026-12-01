@@ -1,34 +1,362 @@
-"""img.chip HTTP app. This skeleton serves the health and status endpoints and the built web UI."""
+"""img.chip HTTP app: the API of plans' api-contract.md and the built web interface.
+
+Cloudron's proxyAuth signs users in before any request reaches the app (the health check is called directly by the
+platform). Requests that change data must carry the app's own Origin. Errors are {"error": code, "message": Vietnamese}.
+"""
 
 from __future__ import annotations
 
-import os
+import asyncio
+import contextlib
+import logging
+import re
+import shutil
+import sqlite3
+import unicodedata
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Executor
 from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel
 
-VERSION = "0.1.0"
-WEB_DIR = Path(os.environ.get("WEB_DIR", "/app/code/web"))
+from . import housekeeping
+from .config import MAX_MEGAPIXELS, VERSION, Resources, Settings, job_weight
+from .db import Database, new_id, now
+from .events import Broker
+from .faces import face_for
+from .jobqueue import JobQueue, default_executor
+from .storage import Storage
+from .views import folder_view, item_view
 
-app = FastAPI(title="img.chip", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
+log = logging.getLogger("img.api")
+
+NAME_MAX = 120
+PING_SECONDS = 15
+FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "HEIF": "heic", "AVIF": "avif"}
+CHUNK = 1024 * 1024
+
+try:  # HEIC/HEIF decoding for uploads from phones
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+except ImportError:  # pragma: no cover
+    pass
 
 
-def s3_configured() -> bool:
-    """True when every S3 setting is present. Values are never returned or logged."""
-    names = ("S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY")
-    return all(os.environ.get(n, "").strip() for n in names)
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        self.status, self.code, self.message = status, code, message
 
 
-@app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+NOT_FOUND = ApiError(404, "not_found", "Không tìm thấy.")
+S3_MISSING = ApiError(503, "s3_not_configured", "Chưa cấu hình S3: đặt S3_ENDPOINT, S3_BUCKET trong env.sh và key bằng cloudron env set.")
 
 
-@app.get("/api/status")
-def status() -> dict[str, object]:
-    return {"version": VERSION, "s3_configured": s3_configured()}
+def clean_name(raw: str) -> str:
+    """Display name: no path parts, no control characters, NFC, at most 120 characters (extension kept)."""
+    name = unicodedata.normalize("NFC", raw.replace("\\", "/").rsplit("/", 1)[-1])
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip()
+    if len(name) > NAME_MAX:
+        stem, dot, ext = name.rpartition(".")
+        name = (stem[: NAME_MAX - len(ext) - 1] + "." + ext) if dot and len(ext) <= 10 else name[:NAME_MAX]
+    return name
 
 
-if WEB_DIR.is_dir():
-    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+def valid_name(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ApiError(422, "invalid", "Tên không hợp lệ.")
+    if len(raw.strip()) > NAME_MAX:
+        raise ApiError(422, "invalid", f"Tên dài quá {NAME_MAX} ký tự.")
+    name = clean_name(raw)
+    if not name:
+        raise ApiError(422, "invalid", "Tên không được để trống.")
+    return name
+
+
+def disk_free_gb(path: Path) -> float:
+    return shutil.disk_usage(path).free / 1024**3
+
+
+class FolderIn(BaseModel):
+    name: str
+
+
+class RenameEntry(BaseModel):
+    id: str
+    name: str
+
+
+class RenameIn(BaseModel):
+    items: list[RenameEntry]
+
+
+class DeleteIn(BaseModel):
+    ids: list[str]
+
+
+def create_app(
+    settings: Settings | None = None,
+    resources: Resources | None = None,
+    executor_factory: Callable[[], Executor] | None = None,
+) -> FastAPI:
+    state: dict[str, Any] = {}
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        s = settings or Settings.from_env()
+        res = resources or Resources.detect(s)
+        db = Database(s.db_path)
+        db.migrate()
+        failed = housekeeping.on_startup(db, s.tmp_dir)
+        broker = Broker()
+        storage = Storage(s) if s.s3_configured else None
+        state.update(settings=s, resources=res, db=db, broker=broker, storage=storage, last_status=None)
+        queue = JobQueue(
+            db, broker, s.tmp_dir, res.slots,
+            storage_factory=lambda: state["storage"],
+            executor_factory=executor_factory or (lambda: default_executor(res.slots, res.onnx_threads)),
+            on_status=publish_status,
+        )
+        state["queue"] = queue
+        log.info("img.chip %s: %d slots (%d MB, %d CPUs), s3 %s, %d unfinished jobs failed at start-up",
+                 VERSION, res.slots, res.mem_mb, res.cpus, "configured" if storage else "not configured", failed)
+        sweeper = asyncio.create_task(sweep_hourly())
+        try:
+            yield
+        finally:
+            sweeper.cancel()
+            await queue.close()
+
+    async def sweep_hourly() -> None:
+        while True:
+            await asyncio.sleep(3600)
+            housekeeping.sweep(state["settings"].tmp_dir, keep=list(state["queue"].running))
+
+    def status() -> dict[str, Any]:
+        s: Settings = state["settings"]
+        res: Resources = state["resources"]
+        counts = state["db"].count_jobs()
+        return {
+            "version": VERSION, "s3_configured": s.s3_configured, "slots": res.slots, "mem_mb": res.mem_mb,
+            "cpus": res.cpus, "free_disk_gb": round(disk_free_gb(s.tmp_dir), 1),
+            "running": counts.get("processing", 0) + counts.get("uploading", 0), "queued": counts.get("queued", 0),
+        }
+
+    def publish_status() -> None:
+        st = status()
+        key = (st["running"], st["queued"], st["s3_configured"])
+        if key != state["last_status"]:
+            state["last_status"] = key
+            state["broker"].publish("status", st)
+
+    def require_origin(request: Request) -> None:
+        origin = state["settings"].app_origin
+        if not origin or request.headers.get("origin", "").rstrip("/") != origin:
+            raise ApiError(403, "bad_origin", "Yêu cầu không đến từ trang của app.")
+
+    def storage() -> Storage:
+        if state["storage"] is None:
+            raise S3_MISSING
+        return state["storage"]
+
+    def folder_or_404(folder_id: str) -> dict[str, Any]:
+        folder = state["db"].get_folder(folder_id)
+        if folder is None:
+            raise NOT_FOUND
+        return folder
+
+    def items_or_404(ids: list[str]) -> list[dict[str, Any]]:
+        items = state["db"].get_items(ids)
+        if len(items) != len(set(ids)):
+            raise NOT_FOUND
+        return items
+
+    app = FastAPI(title="img.chip", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    mutating = [Depends(require_origin)]
+
+    @app.exception_handler(ApiError)
+    async def api_error(_: Request, exc: ApiError) -> JSONResponse:
+        return JSONResponse({"error": exc.code, "message": exc.message}, status_code=exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
+        return JSONResponse({"error": "invalid", "message": "Dữ liệu gửi lên không hợp lệ."}, status_code=422)
+
+    @app.get("/api/health")
+    def health() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.get("/api/status")
+    def get_status() -> dict[str, Any]:
+        return status()
+
+    @app.get("/api/folders")
+    def list_folders() -> dict[str, Any]:
+        return {"folders": [folder_view(f) for f in state["db"].list_folders()]}
+
+    @app.post("/api/folders", status_code=201, dependencies=mutating)
+    def create_folder(body: FolderIn) -> dict[str, Any]:
+        name = valid_name(body.name)
+        db: Database = state["db"]
+        try:
+            folder = db.create_folder(name, face_for(name, db.used_faces()))
+        except sqlite3.IntegrityError:
+            raise ApiError(409, "name_taken", f"Đã có thư mục «{name}».") from None
+        return folder_view(folder)
+
+    @app.get("/api/folders/{folder_id}/items")
+    def list_items(folder_id: str) -> dict[str, Any]:
+        folder_or_404(folder_id)
+        return {"items": [item_view(i) for i in state["db"].list_items(folder_id)]}
+
+    @app.post("/api/folders/{folder_id}/uploads", status_code=202, dependencies=mutating)
+    async def upload(folder_id: str, request: Request, file: UploadFile) -> dict[str, Any]:
+        s: Settings = state["settings"]
+        folder_or_404(folder_id)
+        storage()
+        if disk_free_gb(s.tmp_dir) < s.min_free_disk_gb:
+            raise ApiError(507, "disk_full", "Ổ đĩa tạm của app sắp đầy, thử lại sau ít phút.")
+        limit = s.max_upload_mb * 1024 * 1024
+        too_large = ApiError(413, "too_large", f"Ảnh vượt {s.max_upload_mb} MB.")
+        if file.size is not None and file.size > limit:
+            raise too_large
+        job_id = new_id("j")
+        work = s.tmp_dir / job_id
+        work.mkdir(parents=True)
+        raw = work / "upload"
+        try:
+            written = 0
+            with raw.open("wb") as out:
+                while chunk := await file.read(CHUNK):
+                    written += len(chunk)
+                    if written > limit:
+                        raise too_large
+                    out.write(chunk)
+            ext, megapixels = await asyncio.to_thread(inspect_image, raw)
+            source = work / f"source.{ext}"
+            raw.rename(source)
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+        finally:
+            await file.close()
+        name = clean_name(file.filename or "") or f"anh.{ext}"
+        res: Resources = state["resources"]
+        job = {"id": job_id, "folder_id": folder_id, "name": name, "size": written, "megapixels": round(megapixels, 2),
+               "weight": job_weight(megapixels, res.slots), "ext": ext, "created_at": now()}
+        log.info("job %s queued (%.1f MP)", job_id, megapixels)
+        return await state["queue"].submit(job)
+
+    def inspect_image(path: Path) -> tuple[str, float]:
+        """Trust the bytes, not the browser: Pillow must recognise one of the supported formats."""
+        not_image = ApiError(415, "not_image", "Tệp không phải ảnh PNG, JPEG, WebP, HEIC hay AVIF.")
+        try:
+            with Image.open(path) as img:
+                fmt, (w, h) = img.format, img.size
+        except Exception:  # noqa: BLE001
+            raise not_image from None
+        if fmt not in FORMATS:
+            raise not_image
+        megapixels = w * h / 1e6
+        if megapixels > MAX_MEGAPIXELS:
+            raise ApiError(415, "not_image", f"Ảnh {megapixels:.0f} MP vượt giới hạn {MAX_MEGAPIXELS:.0f} MP.")
+        return FORMATS[fmt], megapixels
+
+    @app.get("/api/jobs")
+    def list_jobs() -> dict[str, Any]:
+        q: JobQueue = state["queue"]
+        positions = q.positions()
+        from .views import job_view
+
+        return {"jobs": [job_view(j, positions.get(j["id"])) for j in state["db"].visible_jobs()]}
+
+    @app.delete("/api/jobs/{job_id}", status_code=204, dependencies=mutating)
+    def dismiss_job(job_id: str) -> Response:
+        job = state["db"].get_job(job_id)
+        if job is None:
+            raise NOT_FOUND
+        if job["status"] != "error":
+            raise ApiError(422, "invalid", "Chỉ bỏ được ảnh bị lỗi.")
+        state["db"].delete_job(job_id)
+        return Response(status_code=204)
+
+    @app.post("/api/items/rename", dependencies=mutating)
+    def rename_items(body: RenameIn) -> dict[str, Any]:
+        names = {e.id: valid_name(e.name) for e in body.items}
+        items = items_or_404(list(names))
+        st, db = storage(), state["db"]
+        for item in items:
+            folder = db.get_folder(item["folder_id"]) or {"name": ""}
+            try:
+                st.set_name(item["s3_key"], names[item["id"]], folder["name"])
+            except Exception as exc:  # noqa: BLE001 - the index is the source of the shown name; S3 metadata is the backup
+                log.warning("item %s: name metadata not updated: %s", item["id"], type(exc).__name__)
+            db.rename_item(item["id"], names[item["id"]])
+        return {"items": [item_view(i) for i in db.get_items(list(names))]}
+
+    @app.post("/api/items/delete", dependencies=mutating)
+    def delete_items(body: DeleteIn) -> dict[str, Any]:
+        items = items_or_404(body.ids)
+        st, db = storage(), state["db"]
+        deleted = []
+        for item in items:
+            try:
+                st.delete(item["s3_key"])
+                st.delete(item["thumb_key"])
+            except Exception as exc:  # noqa: BLE001 - keep the row so the user can retry
+                log.warning("item %s: delete failed: %s", item["id"], type(exc).__name__)
+                continue
+            db.delete_item(item["id"])
+            deleted.append(item["id"])
+        return {"deleted": deleted}
+
+    def redirect(url: str, cache: bool) -> RedirectResponse:
+        headers = {"Cache-Control": "private, max-age=300"} if cache else {"Cache-Control": "no-store"}
+        return RedirectResponse(url, status_code=302, headers=headers)
+
+    @app.get("/api/items/{item_id}/thumb")
+    def thumb(item_id: str) -> RedirectResponse:
+        item = items_or_404([item_id])[0]
+        return redirect(storage().presign(item["thumb_key"]), cache=True)
+
+    @app.get("/api/items/{item_id}/download")
+    def download(item_id: str) -> RedirectResponse:
+        item = items_or_404([item_id])[0]
+        return redirect(storage().presign(item["s3_key"], item["name"]), cache=False)
+
+    @app.get("/api/events")
+    async def events(request: Request) -> StreamingResponse:
+        broker: Broker = state["broker"]
+        q = broker.subscribe()
+
+        async def stream() -> AsyncIterator[str]:
+            try:
+                yield ": connected\n\n"
+                while not await request.is_disconnected():
+                    try:
+                        yield await asyncio.wait_for(q.get(), PING_SECONDS)
+                    except TimeoutError:
+                        yield ": ping\n\n"
+            finally:
+                broker.unsubscribe(q)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    def api_unknown(path: str) -> None:
+        raise NOT_FOUND
+
+    web = Path(__import__("os").environ.get("WEB_DIR", "/app/code/web"))
+    if web.is_dir():
+        app.mount("/", StaticFiles(directory=web, html=True), name="web")
+    return app
+
+
+app = create_app()
