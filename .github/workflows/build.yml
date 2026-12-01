@@ -9,9 +9,11 @@ on:
 permissions:
   contents: read
 
-# One build per branch at a time: two pushes to main must not race on the same version tag.
+# Builds of one branch run one at a time. GitHub keeps only one waiting run per group and cancels the waiting one it
+# replaces, so a release commit ("chore: release …") gets a group of its own and is never cancelled while it waits.
+# Version tags cannot race either way: only the commit that changes the manifest version pushes one (see Push to GHCR).
 concurrency:
-  group: build-${{ github.ref }}
+  group: "build-${{ github.ref }}-${{ startsWith(github.event.head_commit.message, 'chore: release') && github.sha || 'line' }}"
   cancel-in-progress: false
 
 env:
@@ -116,9 +118,13 @@ jobs:
           img="ghcr.io/${{ github.repository }}"
           ver="$(jq -r .version CloudronManifest.json)"
           sha="${GITHUB_SHA::7}"
-          # A published version tag is never moved: commits after a release push only <version>-<sha>.
+          # The version tag comes only from the commit that changes the manifest version (the release commit), and is never
+          # moved once published. Every other commit pushes <version>-<sha> only.
           tags="${ver}-${sha}"
-          if inspect="$(docker manifest inspect "${img}:${ver}" 2>&1)"; then
+          prev="$(git show HEAD^:CloudronManifest.json 2>/dev/null | jq -r .version || true)"
+          if [[ "${prev}" == "${ver}" && "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo "${ver} was not bumped by this commit; pushing ${ver}-${sha} only"
+          elif inspect="$(docker manifest inspect "${img}:${ver}" 2>&1)"; then
             echo "${ver} is already published; pushing ${ver}-${sha} only"
           elif grep -qiE 'manifest unknown|not found' <<<"${inspect}"; then
             tags="${ver} ${tags}"
