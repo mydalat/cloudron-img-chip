@@ -1,3 +1,10 @@
+[0.2.1]
+* Uploads are refused before any byte is stored when the Origin, size, disk space or S3 settings are wrong, and stop as soon as the size limit is passed; the interface sends at most three files at a time and warns before leaving the page while files are still being sent.
+* Variables set with cloudron env set now win over env.sh; a bad number in env.sh falls back to its default instead of stopping the app.
+* Jobs: a stuck image is stopped after JOB_TIMEOUT_S, worker processes end with the app, objects uploaded for a job that failed are removed, queued images keep their files during the hourly cleanup.
+* Interface: upload cards keep their place and turn into the image without a loading flash, dialogs fit small screens and return focus, larger touch targets on tablets, arrow keys in tabs, Vietnamese result labels.
+* CI: the secret-name gate also catches names with digits (S3_SECRET_KEY) and proves itself on a test image; every smoke check now fails the build when it is false.
+
 [0.2.0]
 * Backend: folders, uploads, FIFO processing queue with RAM- and CPU-based slots, S3 storage, server-sent events.
 
