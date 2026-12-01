@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { arrived, byFolder, forget, reconcile, record, withoutDuplicates } from './unsent.js';
+import { arrived, beat, byFolder, forget, KEEP_MS, reconcile, record, saveNotes, saveSending, STALE_MS, takeOver, withoutDuplicates } from './unsent.js';
+
+function memoryStorage() {
+  const m = new Map();
+  return { get length() { return m.size; }, key: i => [...m.keys()][i] ?? null, getItem: k => m.get(k) ?? null,
+    setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) };
+}
 
 const T0 = '2026-12-01T10:00:00.000Z';
 const later = '2026-12-01T10:00:30.000Z';
@@ -65,4 +71,50 @@ test('grouping by folder and forgetting a sent file', () => {
   const list = [entry('a.png', 'waiting'), entry('b.png', 'waiting', { folder_id: 'f_2', folder_name: 'B' })];
   assert.deepEqual(byFolder(list).map(g => [g.folder_name, g.names]), [['A', ['a.png']], ['B', ['b.png']]]);
   assert.deepEqual(forget(list, 'f_1', 'a.png').map(e => e.name), ['b.png']);
+});
+
+const NOW = Date.parse('2026-12-01T12:00:00.000Z');
+const rec = (name) => ({ folder_id: 'f_1', folder_name: 'A', name, size: 1, state: 'waiting', since: new Date(NOW - 1000).toISOString() });
+
+test('a second tab does not take the record of a tab that is still open', () => {
+  const s = memoryStorage();
+  saveSending(s, 'tab1', [rec('a.png')], NOW);
+  assert.deepEqual(takeOver(s, 'tab2', NOW + 1000), []);
+  assert.ok(s.getItem('img.sending.tab1'));
+});
+
+test('a closed tab (no heartbeat) is taken over, once', () => {
+  const s = memoryStorage();
+  saveSending(s, 'tab1', [rec('a.png')], NOW);
+  const later = NOW + STALE_MS + 1;
+  assert.deepEqual(takeOver(s, 'tab2', later).map(e => e.name), ['a.png']);
+  assert.equal(s.getItem('img.sending.tab1'), null);
+  assert.deepEqual(takeOver(s, 'tab3', later), []); // tab2 owns the notes and is alive
+});
+
+test('the same tab after a reload gets its own record back at once', () => {
+  const s = memoryStorage();
+  saveSending(s, 'tab1', [rec('a.png')], NOW);
+  assert.deepEqual(takeOver(s, 'tab1', NOW + 500).map(e => e.name), ['a.png']);
+});
+
+test('heartbeats keep notes with their owner; cleared notes are removed', () => {
+  const s = memoryStorage();
+  saveNotes(s, 'tab1', [rec('a.png')], NOW);
+  beat(s, 'tab1', NOW + STALE_MS);
+  assert.deepEqual(takeOver(s, 'tab2', NOW + STALE_MS + 1000), []);
+  saveNotes(s, 'tab1', [], NOW);
+  assert.equal(s.getItem('img.unsent'), null);
+});
+
+test('records older than a week are dropped', () => {
+  const s = memoryStorage();
+  saveSending(s, 'old', [{ ...rec('old.png'), since: new Date(NOW - KEEP_MS - 1).toISOString() }, rec('new.png')], NOW - STALE_MS - 1);
+  assert.deepEqual(takeOver(s, 'tab2', NOW).map(e => e.name), ['new.png']);
+});
+
+test('records of an earlier version are read', () => {
+  const s = memoryStorage();
+  s.setItem('img.sending', JSON.stringify([{ folder_id: 'f_1', folder_name: 'A', names: ['x.png'] }]));
+  assert.deepEqual(takeOver(s, 'tab1', NOW).map(e => [e.name, e.state]), [['x.png', 'waiting']]);
 });

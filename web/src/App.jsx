@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
-import { byFolder, forget, record, reconcile, withoutDuplicates } from './unsent.js';
+import { BEAT_MS, beat, byFolder, forget, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
 import { useLibrary } from './use-library.js';
 
 const MAX_UPLOADS = 3;
@@ -61,11 +61,12 @@ export default function App() {
   // The server stamps a job when the upload completes, so two files dropped together can arrive out of order.
   // Each server job keeps the time its local card was created (by job id), and passes it to its item (item_id).
   const placed = useRef(new Map());
+  const returned = useRef(new Set()); // server jobs whose upload request came back: they no longer stand for a local card
   const sortKey = useCallback(x => sortKeyOf(x, placed.current), []);
   // Queue positions follow the server's arrival order (seq), which never ties.
   const queuedOrder = library.jobs.filter(j => j.status === 'queued').sort((a, b) => a.seq - b.seq).map(j => j.id);
   const merged = mergeJobs(localJobs, library.jobs.map(j => j.status === 'queued'
-    ? { ...j, position: queuedOrder.indexOf(j.id) + 1 } : j), placed.current, library.settled);
+    ? { ...j, position: queuedOrder.indexOf(j.id) + 1 } : j), placed.current, library.settled, returned.current);
   // A claimed card's time becomes the job's sort key at once, and passes to its image when the job names it.
   for (const [id, key] of merged.claims) placed.current.set(id, key);
   for (const j of [...library.jobs, ...library.settled]) if (j.item_id && placed.current.has(j.id)) placed.current.set(j.item_id, placed.current.get(j.id));
@@ -74,10 +75,20 @@ export default function App() {
   // Leaving the page while files are still travelling would lose them: let the browser ask first.
   const sending = localJobs.some(j => j.status === 'uploading' || j.status === 'queued');
   // The files not yet sent are recorded continuously (names and folder only), so a closed tab can offer them again.
-  useEffect(() => { writeList(SENDING_KEY, record(localJobs, folders)); }, [localJobs, folders]);
-  // Files left from the last visit. "sending" ones are checked against the server once the app knows its folders.
-  const [notes, setNotes] = useState(takeRecorded);
-  const changeNotes = fn => setNotes(prev => { const next = fn(prev); writeList(UNSENT_KEY, next); return next; });
+  // Recorded only when a file changes state (not on every progress tick); a heartbeat marks this tab as open.
+  const sendingRecord = JSON.stringify(record(localJobs, folders, ''));
+  useEffect(() => {
+    const now = new Date().toISOString();
+    saveSending(localStorage, TAB, JSON.parse(sendingRecord).map(e => ({ ...e, since: e.since || now })));
+  }, [sendingRecord]);
+  useEffect(() => {
+    const timer = setInterval(() => beat(localStorage, TAB), BEAT_MS);
+    return () => clearInterval(timer);
+  }, []);
+  // Files left from the last visit (this tab before a reload, or closed tabs). "sending" ones are checked against the
+  // server once the app knows its folders.
+  const [notes, setNotes] = useState(() => takeOver(localStorage, TAB));
+  const changeNotes = fn => setNotes(prev => { const next = fn(prev); saveNotes(localStorage, TAB, next); return next; });
   const unsent = notes.filter(e => e.state === 'waiting');
   const maybe = notes.filter(e => e.state === 'maybe');
   useEffect(() => {
@@ -140,6 +151,7 @@ export default function App() {
         size: file.size, status: 'queued', progress: 0, created_at: created }]);
       waiting.current.push(() => (patch({ status: 'uploading', started_at: new Date().toISOString() }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024)).then(async job => {
         placed.current.set(job.id, created);
+        returned.current.add(job.id);
         changeNotes(prev => forget(prev, folderId, file.name));
         library.accept(job);
         forgetLocal(id);
@@ -229,26 +241,14 @@ export default function App() {
   );
 }
 
-// Files still waiting or travelling: recorded on every change (img.sending), carried to the next visit (img.unsent).
-const SENDING_KEY = 'img.sending';
-const UNSENT_KEY = 'img.unsent';
-const readList = key => { try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; } };
-function writeList(key, list) {
+// This tab's id survives a reload of the same tab, so a reloaded tab gets its own unsent files back.
+const TAB = (() => {
   try {
-    if (list.length) localStorage.setItem(key, JSON.stringify(list));
-    else localStorage.removeItem(key);
-  } catch { /* storage full or disabled: nothing to offer next time */ }
-}
-// Entries of an earlier version were folder groups of names, all of which had not been sent.
-const asEntries = list => list.flatMap(e => e.names
-  ? e.names.map(name => ({ folder_id: e.folder_id, folder_name: e.folder_name, name, size: null, state: 'waiting', since: new Date(0).toISOString() }))
-  : [e]);
-function takeRecorded() {
-  const entries = asEntries([...readList(UNSENT_KEY), ...readList(SENDING_KEY)]);
-  try { localStorage.removeItem(SENDING_KEY); } catch { /* ignore */ }
-  writeList(UNSENT_KEY, entries);
-  return entries;
-}
+    let id = sessionStorage.getItem('img.tab');
+    if (!id) sessionStorage.setItem('img.tab', (id = Math.random().toString(36).slice(2, 10)));
+    return id;
+  } catch { return Math.random().toString(36).slice(2, 10); }
+})();
 
 function UnsentNotice({ unsent, maybe, folders, loaded, onPick, onDismiss }) {
   const exists = id => !loaded || folders.some(f => f.id === id); // hide the button only once the folder is known to be gone

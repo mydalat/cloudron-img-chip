@@ -67,6 +67,70 @@ export function byFolder(entries) {
   return [...groups.values()];
 }
 
+// Storage is shared by every tab. Each tab writes its own record ("img.sending.<tab>") and keeps a heartbeat on it; a tab
+// takes over only its own record (from before a reload) and records of tabs that stopped beating (closed). Notes
+// carried to the next visit ("img.unsent") belong to one tab at a time in the same way. Records older than a week are
+// dropped.
+export const BEAT_MS = 10 * 1000;
+export const STALE_MS = 3 * BEAT_MS;
+export const KEEP_MS = 7 * 24 * 3600 * 1000;
+const SENDING_PREFIX = 'img.sending.';
+const NOTES_KEY = 'img.unsent';
+
+const readJSON = (storage, key) => { try { return JSON.parse(storage.getItem(key) || 'null'); } catch { return null; } };
+const fresh = (entries, now) => entries.filter(e => !e.since || now - Date.parse(e.since) < KEEP_MS);
+// Entries of an earlier version: folder groups of names, none of them sent; or a bare list.
+const asEntries = value => (Array.isArray(value) ? value : value?.entries || []).flatMap(e => e.names
+  ? e.names.map(name => ({ folder_id: e.folder_id, folder_name: e.folder_name, name, size: null, state: 'waiting', since: null }))
+  : [e]);
+
+/** Write this tab's record of files still waiting or sending, with a heartbeat. */
+export function saveSending(storage, tab, entries, now = Date.now()) {
+  try {
+    if (entries.length) storage.setItem(SENDING_PREFIX + tab, JSON.stringify({ beat: now, entries }));
+    else storage.removeItem(SENDING_PREFIX + tab);
+  } catch { /* storage full or disabled */ }
+}
+
+/** Keep this tab's records alive. */
+export function beat(storage, tab, now = Date.now()) {
+  for (const key of [SENDING_PREFIX + tab, NOTES_KEY]) {
+    const value = readJSON(storage, key);
+    if (value && (key !== NOTES_KEY || value.owner === tab)) {
+      try { storage.setItem(key, JSON.stringify({ ...value, beat: now })); } catch { /* ignore */ }
+    }
+  }
+}
+
+/** Save the notes this tab shows (empty removes them). */
+export function saveNotes(storage, tab, entries, now = Date.now()) {
+  try {
+    if (entries.length) storage.setItem(NOTES_KEY, JSON.stringify({ owner: tab, beat: now, entries }));
+    else storage.removeItem(NOTES_KEY);
+  } catch { /* ignore */ }
+}
+
+/**
+ * On start: collect this tab's own record (from before a reload), records of closed tabs and notes whose owner is
+ * gone, take them over as this tab's notes, and return them. Records of live tabs are left alone.
+ */
+export function takeOver(storage, tab, now = Date.now()) {
+  const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i));
+  const gone = value => !value?.beat || now - value.beat > STALE_MS;
+  let taken = [];
+  for (const key of keys) {
+    if (key === 'img.sending' || (key?.startsWith(SENDING_PREFIX) && (key === SENDING_PREFIX + tab || gone(readJSON(storage, key))))) {
+      taken = taken.concat(asEntries(readJSON(storage, key)));
+      try { storage.removeItem(key); } catch { /* ignore */ }
+    }
+  }
+  const notes = readJSON(storage, NOTES_KEY);
+  const owned = notes && (Array.isArray(notes) || notes.owner === tab || gone(notes));
+  const entries = fresh([...(owned ? asEntries(notes) : []), ...taken], now);
+  if (owned || taken.length) saveNotes(storage, tab, entries, now);
+  return entries;
+}
+
 /** Remove a sent file (folder and name) from the remembered lists. */
 export const forget = (entries, folderId, name) => {
   const i = entries.findIndex(e => e.folder_id === folderId && e.name === name);

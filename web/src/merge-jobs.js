@@ -6,11 +6,14 @@
 // Once the request returns, `placed` (server job id -> local time) keeps that sort key.
 // A small image can even finish before its request returns: `settled` (jobs already done) still claim their local
 // card, without being shown, so the card does not come back as "uploading".
+// A job whose upload request already returned has no local card any more: it never claims one, so it cannot take the
+// card of a new upload of the same file.
 
-export function mergeJobs(localJobs, serverJobs, placed = new Map(), settled = []) {
+export function mergeJobs(localJobs, serverJobs, placed = new Map(), settled = [], returned = new Set()) {
   const claimed = new Set();
   const claims = new Map(); // server job id -> the claimed local card's time (callers record it in `placed`)
   const claim = job => {
+    if (returned.has(job.id)) return undefined;
     const local = localJobs.find(l => !claimed.has(l.id) && l.status === 'uploading'
       && l.folder_id === job.folder_id && l.name === job.name && l.size === job.size);
     if (local) { claimed.add(local.id); claims.set(job.id, local.created_at); }

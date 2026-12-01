@@ -45,6 +45,17 @@ test('a job already recorded in placed still hides its local card', () => {
   assert.deepEqual(merged.map(j => j.id), ['j_a']);
 });
 
+test('a finished job whose upload returned does not take the card of a new upload of the same file', () => {
+  const done = server('j_old', 'a.png', { status: 'done', item_id: 'i_old' });
+  const merged = mergeJobs([local('9', 'a.png')], [], new Map([['j_old', 'x']]), [done], new Set(['j_old']));
+  assert.deepEqual(merged.map(j => j.id), ['9']);
+});
+
+test('a running job whose upload returned does not take the card of a new upload of the same file', () => {
+  const merged = mergeJobs([local('9', 'a.png')], [server('j_old', 'a.png')], new Map(), [], new Set(['j_old']));
+  assert.deepEqual(merged.map(j => j.id), ['9', 'j_old']);
+});
+
 test('after the upload returned, the recorded local time is the sort key', () => {
   const placed = new Map([['j_a', '2026-12-01T10:00:00.001Z']]);
   const merged = mergeJobs([], [server('j_a', 'a.png')], placed);
