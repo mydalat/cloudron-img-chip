@@ -1,3 +1,11 @@
+[0.2.3]
+* Queue: a pool killed for a timeout is remembered on the pool itself (an id could be reused by its replacement, which then was never replaced after a real crash); a job whose pool broke before it started goes back to the queue.
+* Unsent images: only files that never reached the server are listed; files that were travelling are checked against the server on the next visit, and the doubtful ones are listed apart. Sending them again skips files already in the folder.
+* Unsent images are kept per browser tab with a heartbeat: another open tab no longer reports them, records are dropped after a week, and storage is written only when a file changes state.
+* Upload cards: a finished upload no longer takes the card of a new upload of the same file.
+* Uploads: at most 8 header lines per multipart part.
+* CI: a registry error while checking for a published version stops the build; one build per branch at a time; the secret-name gate ignores options such as --keyring=.
+
 [0.2.2]
 * Values set with cloudron env set that end in "=" (base64 padding) now reach the app unchanged.
 * A job that runs out of time no longer fails the other jobs of its worker pool: they go back to the queue in their place.
