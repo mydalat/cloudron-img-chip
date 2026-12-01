@@ -18,7 +18,7 @@ from concurrent.futures import Executor
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Request, UploadFile
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +32,7 @@ from .events import Broker
 from .faces import face_for
 from .jobqueue import JobQueue, default_executor
 from .storage import Storage
+from .uploads import HEADER_ALLOWANCE, BadUpload, UploadTooLarge, receive_file
 from .views import folder_view, item_view
 
 log = logging.getLogger("img.api")
@@ -39,7 +40,6 @@ log = logging.getLogger("img.api")
 NAME_MAX = 120
 PING_SECONDS = 15
 FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "HEIF": "heic", "AVIF": "avif"}
-CHUNK = 1024 * 1024
 
 try:  # HEIC/HEIF decoding for uploads from phones
     from pillow_heif import register_heif_opener
@@ -217,7 +217,8 @@ def create_app(
         return {"items": [item_view(i) for i in state["db"].list_items(folder_id)]}
 
     @app.post("/api/folders/{folder_id}/uploads", status_code=202, dependencies=mutating)
-    async def upload(folder_id: str, request: Request, file: UploadFile) -> dict[str, Any]:
+    async def upload(folder_id: str, request: Request) -> dict[str, Any]:
+        # Every check runs before the body is read: nothing reaches the disk for a request that will be refused.
         s: Settings = state["settings"]
         folder_or_404(folder_id)
         storage()
@@ -225,29 +226,26 @@ def create_app(
             raise ApiError(507, "disk_full", "Ổ đĩa tạm của app sắp đầy, thử lại sau ít phút.")
         limit = s.max_upload_mb * 1024 * 1024
         too_large = ApiError(413, "too_large", f"Ảnh vượt {s.max_upload_mb} MB.")
-        if file.size is not None and file.size > limit:
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit + HEADER_ALLOWANCE:
             raise too_large
         job_id = new_id("j")
         work = s.tmp_dir / job_id
         work.mkdir(parents=True)
         raw = work / "upload"
         try:
-            written = 0
-            with raw.open("wb") as out:
-                while chunk := await file.read(CHUNK):
-                    written += len(chunk)
-                    if written > limit:
-                        raise too_large
-                    out.write(chunk)
+            try:
+                filename, written = await receive_file(request, raw, limit)
+            except UploadTooLarge:
+                raise too_large from None
+            except BadUpload:
+                raise ApiError(422, "invalid", "Thiếu tệp ảnh trong yêu cầu.") from None
             ext, megapixels = await asyncio.to_thread(inspect_image, raw)
-            source = work / f"source.{ext}"
-            raw.rename(source)
+            raw.rename(work / f"source.{ext}")
         except BaseException:
             shutil.rmtree(work, ignore_errors=True)
             raise
-        finally:
-            await file.close()
-        name = clean_name(file.filename or "") or f"anh.{ext}"
+        name = clean_name(filename) or f"anh.{ext}"
         res: Resources = state["resources"]
         job = {"id": job_id, "folder_id": folder_id, "name": name, "size": written, "megapixels": round(megapixels, 2),
                "weight": job_weight(megapixels, res.slots), "ext": ext, "created_at": now()}

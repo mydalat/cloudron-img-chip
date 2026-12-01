@@ -1,0 +1,81 @@
+"""Streaming multipart reader for image uploads.
+
+FastAPI's UploadFile buffers the whole body before the endpoint runs, so size, disk and Origin checks would come too late.
+This reader runs only after those checks, writes the single `file` part straight into the job directory and stops as
+soon as the size limit is passed.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from python_multipart.multipart import MultipartParser, parse_options_header
+from starlette.requests import Request
+
+HEADER_ALLOWANCE = 64 * 1024  # multipart boundaries and part headers on top of the file itself
+
+
+class UploadTooLarge(Exception):
+    pass
+
+
+class BadUpload(Exception):
+    pass
+
+
+async def receive_file(request: Request, dest: Path, limit: int) -> tuple[str, int]:
+    """Write the `file` part to `dest`; return (client file name, bytes written)."""
+    ctype, params = parse_options_header(request.headers.get("content-type"))
+    boundary = params.get(b"boundary")
+    if ctype != b"multipart/form-data" or not boundary:
+        raise BadUpload
+    state = {"field": b"", "value": b"", "headers": {}, "out": None, "done": False, "name": "", "written": 0}
+
+    def on_part_begin() -> None:
+        state["headers"] = {}
+
+    def on_header_field(data: bytes, start: int, end: int) -> None:
+        state["field"] += data[start:end]
+
+    def on_header_value(data: bytes, start: int, end: int) -> None:
+        state["value"] += data[start:end]
+
+    def on_header_end() -> None:
+        state["headers"][state["field"].lower()] = state["value"]
+        state["field"] = state["value"] = b""
+
+    def on_headers_finished() -> None:
+        _, disp = parse_options_header(state["headers"].get(b"content-disposition"))
+        if disp.get(b"name") == b"file" and not state["done"] and state["out"] is None:
+            state["name"] = disp.get(b"filename", b"").decode("utf-8", "replace")
+            state["out"] = dest.open("wb")
+
+    def on_part_data(data: bytes, start: int, end: int) -> None:
+        if state["out"] is None:
+            return
+        state["written"] += end - start
+        if state["written"] > limit:
+            raise UploadTooLarge
+        state["out"].write(data[start:end])
+
+    def on_part_end() -> None:
+        if state["out"] is not None:
+            state["out"].close()
+            state["out"] = None
+            state["done"] = True
+
+    parser = MultipartParser(boundary, {
+        "on_part_begin": on_part_begin, "on_header_field": on_header_field, "on_header_value": on_header_value,
+        "on_header_end": on_header_end, "on_headers_finished": on_headers_finished,
+        "on_part_data": on_part_data, "on_part_end": on_part_end,
+    })
+    try:
+        async for chunk in request.stream():
+            parser.write(chunk)
+        parser.finalize()
+    finally:
+        if state["out"] is not None:
+            state["out"].close()
+    if not state["done"]:
+        raise BadUpload
+    return state["name"], state["written"]

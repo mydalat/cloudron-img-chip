@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
 import { useLibrary } from './use-library.js';
 
+const MAX_UPLOADS = 3;
 const FACES = ['happy', 'sleepy', 'surprised', 'wink', 'dizzy', 'excited', 'curious', 'love'];
 const art = (n) => `./art/${n}.webp`;
 // Gương mặt chọn theo tên, tránh trùng với các thư mục đang có khi còn mặt chưa dùng.
@@ -80,15 +81,29 @@ export default function App() {
     }
   }
 
+  // At most MAX_UPLOADS files travel at once; the rest wait here, so choosing hundreds of images cannot fill the server's scratch disk.
+  const waiting = useRef([]);
+  const active = useRef(0);
+  const pump = () => {
+    while (active.current < MAX_UPLOADS && waiting.current.length) {
+      const task = waiting.current.shift();
+      active.current++;
+      task().finally(() => { active.current--; pump(); });
+    }
+  };
+
   function enqueue(folderId, files, failedJob) {
-    if (!status?.s3_configured) return;
+    if (!status?.s3_configured) {
+      toast(status ? 'Chưa cấu hình S3, chưa nhận ảnh được' : 'Ứng dụng đang khởi động, thử lại sau giây lát', 'sleepy');
+      return;
+    }
     for (const file of Array.from(files)) {
       const id = uid();
       const patch = change => setLocalJobs(js => js.map(j => j.id === id ? { ...j, ...change } : j));
       const created = new Date().toISOString();
       setLocalJobs(js => [...js, { id, local: true, folder_id: folderId, name: file.name,
-        size: file.size, status: 'uploading', progress: 0, created_at: created }]);
-      upload(folderId, file, progress => patch({ progress })).then(async job => {
+        size: file.size, status: 'queued', progress: 0, created_at: created }]);
+      waiting.current.push(() => (patch({ status: 'uploading' }), upload(folderId, file, progress => patch({ progress }))).then(async job => {
         placed.current.set(job.created_at, created);
         library.accept(job);
         forgetLocal(id);
@@ -97,8 +112,9 @@ export default function App() {
       }).catch(error => {
         patch({ status: 'error', error: error.message });
         report(error);
-      });
+      }));
     }
+    pump();
   }
 
   const retry = (job, files) => enqueue(job.folder_id, files, job);
