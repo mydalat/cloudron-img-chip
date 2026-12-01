@@ -65,11 +65,15 @@ check "restart keeps env.sh" test "${sum_before}" = "$(sudo sha256sum "${D1}/env
 echo "=== scenario 2: S3 settings from the environment (cloudron env set) win over env.sh"
 D2="${WORK}/data2"; mkdir -p "${D2}"
 run "${D2}" -e S3_ENDPOINT=http://s3.invalid -e S3_BUCKET=smoke -e S3_ACCESS_KEY=smoke-fake-access -e S3_SECRET_KEY=smoke-fake-secret \
-  -e MAX_UPLOAD_MB=99
+  -e MAX_UPLOAD_MB=99 -e SMOKE_ONE=smoke= -e SMOKE_MID=a=b=c -e SMOKE_PAD==pad==
 wait_ready
 check "status reports s3_configured=true" test "$(status_field s3_configured)" = true
 check "environment beats the empty env.sh line" expect_env S3_ENDPOINT http://s3.invalid
 check "environment beats the env.sh default" expect_env MAX_UPLOAD_MB 99
+# Values ending in "=" (base64 padding, as a secret key can) must reach the app unchanged; non-secret stand-ins here.
+check "a value ending in one '=' keeps it" expect_env SMOKE_ONE smoke=
+check "a value with inner '=' is kept whole" expect_env SMOKE_MID a=b=c
+check "a value with leading and trailing '==' is kept whole" expect_env SMOKE_PAD =pad==
 check "key values never reach the log" sh -c "! docker logs ${NAME} 2>&1 | grep -qF smoke-fake-"
 check "database migrated" docker exec "${NAME}" test -s /app/data/db/app.db
 check "POST without Origin is 403" test "$(http_code -X POST -H 'Content-Type: application/json' -d '{"name":"x"}' "http://127.0.0.1:${PORT}/api/folders")" = 403

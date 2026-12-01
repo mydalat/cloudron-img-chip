@@ -13,7 +13,8 @@ fi
 # Precedence: a variable already in the environment (cloudron env set) wins; env.sh only fills in the ones not set.
 # Without this, an empty "S3_ENDPOINT=" line in env.sh would erase the value given with cloudron env set.
 declare -A preset=()
-while IFS='=' read -r -d '' name value; do preset["${name}"]="${value}"; done < <(env -0)
+# Split at the first "=" only; IFS-based splitting would drop a single trailing "=" (base64 padding) from the value.
+while IFS= read -r -d '' kv; do preset["${kv%%=*}"]="${kv#*=}"; done < <(env -0)
 set -a
 # shellcheck source=/dev/null
 source "${DATA}/env.sh"
