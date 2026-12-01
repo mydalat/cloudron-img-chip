@@ -1,19 +1,15 @@
-# cloudron-img-chip
+# img.chip cho Cloudron
 
-Cloudron package for an internal tool that removes visible AI watermarks and AI provenance metadata from images with
-[remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks) 0.78.0 (MIT). Sign-in is Cloudron's `proxyAuth`.
+Gói [Cloudron](https://cloudron.io) cho một công cụ nội bộ gỡ dấu hiện (MI-GAN) và metadata AI (C2PA, EXIF/XMP, IPTC) khỏi ảnh, dùng
+[remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks) 0.78.0 (MIT). Đăng nhập bằng tài khoản Cloudron (`proxyAuth`).
+Ảnh kết quả lưu ở bucket S3 do người cài chọn; ảnh gốc chỉ nằm trên đĩa tạm của app trong lúc xử lý.
 
-## Layout
+- Nền `cloudron/base:5.1.0` (Ubuntu 24.04, Python 3.12), FastAPI + React 19, SQLite trong `/app/data/db`.
+- Cài: dashboard Cloudron → *Install Community App* → dán URL raw của `CloudronVersions.json` trong repo này.
+- Sau khi cài: điền `/app/data/env.sh` (endpoint, region, bucket, giới hạn) và đặt key bằng
+  `cloudron env set --app <tên miền app> S3_ACCESS_KEY=… S3_SECRET_KEY=…`, rồi khởi động lại. Biến đặt bằng `cloudron env set` thắng
+  `env.sh`. Thiếu key thì app vẫn chạy và báo «Chưa cấu hình S3».
+- Repo và image là public: không secret nào trong repo, image hay CI. Bật hook gitleaks trước commit đầu tiên:
+  `git config core.hooksPath .githooks`.
 
-- `server/`: FastAPI app (`app/`) and the pinned Python set (`requirements.lock`).
-- `web/`: React 19 + Vite interface, built to `web/dist` and served by the app.
-- `Dockerfile`, `start.sh`, `env.sh.template`, `CloudronManifest.json`: the package.
-- `test/smoke.sh`: runs the image like Cloudron (read-only root, tmpfs `/tmp` and `/run`).
-
-## Secrets
-
-This repository and its GHCR image are public. No credential is ever committed, baked into the image or used in CI.
-S3 keys are set after install with `cloudron env set`; the app starts without them and reports `s3_configured: false`.
-CI blocks the image push unless gitleaks (full git history), trufflehog (image filesystem) and an ENV/ARG name check all pass.
-Every clone must enable the gitleaks hooks before its first commit: `git config core.hooksPath .githooks` (`pre-commit` scans
-staged changes, `pre-push` scans the whole history). gitleaks must be the version pinned in the CI workflow.
+Phát triển, phát hành và rollback: xem [AGENTS.md](AGENTS.md).
