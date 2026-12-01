@@ -1,0 +1,140 @@
+"""Settings from the environment and resources from cgroups.
+
+S3 keys come only from the environment (`cloudron env set`); they are never logged or returned.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+VERSION = "0.2.0"
+MAX_MEGAPIXELS = 25.0
+HEAVY_MEGAPIXELS = 12.0
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
+def _int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    return int(raw) if raw else default
+
+
+def _float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    return float(raw) if raw else default
+
+
+@dataclass(frozen=True)
+class Settings:
+    s3_endpoint: str = ""
+    s3_region: str = ""
+    s3_bucket: str = ""
+    s3_prefix: str = ""
+    s3_access_key: str = field(default="", repr=False)
+    s3_secret_key: str = field(default="", repr=False)
+    max_upload_mb: int = 30
+    min_free_disk_gb: float = 3.0
+    base_mb: int = 512
+    slot_mb: int = 768
+    slots_override: int | None = None
+    app_origin: str = ""
+    tmp_dir: Path = Path("/tmp/aiimages")
+    db_path: Path = Path("/app/data/db/app.db")
+
+    @property
+    def s3_configured(self) -> bool:
+        return all(v.strip() for v in (self.s3_endpoint, self.s3_bucket, self.s3_access_key, self.s3_secret_key))
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        slots = os.environ.get("SLOTS", "").strip()
+        prefix = os.environ.get("S3_PREFIX", "").strip().lstrip("/")
+        if prefix and not prefix.endswith("/"):
+            prefix += "/"
+        return cls(
+            s3_endpoint=os.environ.get("S3_ENDPOINT", "").strip(),
+            s3_region=os.environ.get("S3_REGION", "").strip(),
+            s3_bucket=os.environ.get("S3_BUCKET", "").strip(),
+            s3_prefix=prefix,
+            s3_access_key=os.environ.get("S3_ACCESS_KEY", "").strip(),
+            s3_secret_key=os.environ.get("S3_SECRET_KEY", "").strip(),
+            max_upload_mb=_int("MAX_UPLOAD_MB", 30),
+            min_free_disk_gb=_float("MIN_FREE_DISK_GB", 3.0),
+            base_mb=_int("BASE_MB", 512),
+            slot_mb=_int("SLOT_MB", 768),
+            slots_override=int(slots) if slots else None,
+            app_origin=os.environ.get("CLOUDRON_APP_ORIGIN", "").strip().rstrip("/"),
+            tmp_dir=Path(os.environ.get("TMP_DIR", "/tmp/aiimages")),
+            db_path=Path(os.environ.get("DB_PATH", "/app/data/db/app.db")),
+        )
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def read_mem_mb(root: Path = CGROUP_ROOT) -> int:
+    """Memory the container may use: cgroup v2, then v1, then the host total."""
+    v2 = _read(root / "memory.max")
+    if v2 and v2 != "max":
+        return int(v2) // (1024 * 1024)
+    v1 = _read(root / "memory" / "memory.limit_in_bytes")
+    if v1 and int(v1) < 1 << 60:
+        return int(v1) // (1024 * 1024)
+    meminfo = _read(Path("/proc/meminfo")) or ""
+    for line in meminfo.splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) // 1024
+    return 0
+
+
+def read_cpus(root: Path = CGROUP_ROOT, host_cpus: int | None = None) -> int:
+    """CPUs the container may use: the cgroup quota rounded up, never more than the host has."""
+    host = host_cpus or os.cpu_count() or 1
+    quota: float | None = None
+    v2 = _read(root / "cpu.max")
+    if v2:
+        q, _, period = v2.partition(" ")
+        if q != "max":
+            quota = int(q) / int(period or 100000)
+    else:
+        q1 = _read(root / "cpu" / "cpu.cfs_quota_us")
+        p1 = _read(root / "cpu" / "cpu.cfs_period_us")
+        if q1 and p1 and int(q1) > 0:
+            quota = int(q1) / int(p1)
+    if quota is None:
+        return host
+    return max(1, min(host, math.ceil(quota)))
+
+
+def compute_slots(mem_mb: int, cpus: int, base_mb: int, slot_mb: int, override: int | None = None) -> int:
+    """slots = clamp(floor((RAM - BASE_MB) / SLOT_MB), 1, CPUs); SLOTS in env.sh wins."""
+    if override is not None:
+        return max(1, override)
+    return max(1, min(cpus, (mem_mb - base_mb) // slot_mb))
+
+
+def job_weight(megapixels: float, slots: int) -> int:
+    """Images above 12 MP take two slots, never more than the app has."""
+    return min(slots, 2 if megapixels > HEAVY_MEGAPIXELS else 1)
+
+
+@dataclass(frozen=True)
+class Resources:
+    mem_mb: int
+    cpus: int
+    slots: int
+
+    @property
+    def onnx_threads(self) -> int:
+        return max(1, self.cpus // self.slots)
+
+    @classmethod
+    def detect(cls, settings: Settings, root: Path = CGROUP_ROOT) -> Resources:
+        mem, cpus = read_mem_mb(root), read_cpus(root)
+        return cls(mem, cpus, compute_slots(mem, cpus, settings.base_mb, settings.slot_mb, settings.slots_override))

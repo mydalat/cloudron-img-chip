@@ -38,6 +38,15 @@ jobs:
       - name: Scan git history with gitleaks
         run: gitleaks git --config .gitleaks.toml --log-opts="--all" --redact --verbose --exit-code 1 .
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Backend tests (pytest, moto S3, real library on pinned upstream samples)
+        run: |
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q --no-deps -r server/requirements.lock -r server/requirements-dev.lock
+          /tmp/venv/bin/python -m pytest -q -p no:cacheprovider tests
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22

@@ -1,0 +1,24 @@
+"""JSON shapes of the API contract (Folder, Item, Job)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def folder_view(f: dict[str, Any]) -> dict[str, Any]:
+    return {k: f[k] for k in ("id", "name", "face", "created_at", "item_count", "latest_at")}
+
+
+def item_view(i: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **{k: i[k] for k in ("id", "folder_id", "name", "size", "width", "height", "signals", "created_at")},
+        "thumb_url": f"/api/items/{i['id']}/thumb",
+        "download_url": f"/api/items/{i['id']}/download",
+    }
+
+
+def job_view(j: dict[str, Any], position: int | None = None) -> dict[str, Any]:
+    return {
+        **{k: j[k] for k in ("id", "folder_id", "name", "size", "status", "error", "item_id", "created_at", "started_at", "finished_at")},
+        "position": position if j["status"] == "queued" else None,
+    }

@@ -5,4 +5,8 @@ dist/
 __pycache__/
 *.pyc
 *.db
+.venv/
+.dev/
+tests/.cache/
+.pytest_cache/
 /tmp/

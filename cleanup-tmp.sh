@@ -1,4 +1,5 @@
 #!/bin/bash
-# Hourly scheduler task: remove job directories older than one hour from the scratch area.
+# Hourly scheduler task: remove scratch job directories older than one hour.
 set -euo pipefail
-find /tmp/aiimages -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+cd /app/code/server
+exec gosu cloudron:cloudron /app/code/venv/bin/python -m app.housekeeping
