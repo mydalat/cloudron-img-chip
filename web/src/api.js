@@ -1,5 +1,5 @@
 const messages = {
-  413: 'Ảnh vượt quá dung lượng cho phép.',
+  413: 'Ảnh vượt quá dung lượng cho phép, không gửi được.',
   415: 'Tệp không phải ảnh được hỗ trợ hoặc vượt quá 25 megapixel.',
   503: 'Chưa thể nhận ảnh. Hãy kiểm tra cấu hình S3.',
   507: 'Máy chủ không còn đủ dung lượng để nhận ảnh.',
@@ -33,7 +33,10 @@ export async function request(path, method = 'GET', data, signal) {
   return body;
 }
 
-export function upload(folderId, file, progress) {
+// A server that refuses an oversized upload early may close the connection while the browser is still sending, and a
+// proxy then reports 502 or the request simply fails. For a file over the limit that means "too large", not "offline".
+export function upload(folderId, file, progress, maxBytes) {
+  const tooLarge = () => maxBytes && file.size > maxBytes;
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/folders/' + encodeURIComponent(folderId) + '/uploads');
@@ -41,9 +44,10 @@ export function upload(folderId, file, progress) {
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) progress(event.loaded / event.total);
     };
-    xhr.onerror = xhr.onabort = () => reject(new Error(offline));
+    xhr.onerror = xhr.onabort = () => reject(tooLarge() ? responseError(413) : new Error(offline));
     xhr.onload = () => {
       if (xhr.status === 202 && xhr.response?.id) resolve(xhr.response);
+      else if (xhr.status === 502 && tooLarge()) reject(responseError(413));
       else reject(responseError(xhr.status, xhr.response));
     };
     const form = new FormData();

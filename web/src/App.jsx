@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
+import { mergeJobs, sortKeyOf } from './merge-jobs.js';
 import { useLibrary } from './use-library.js';
 
 const MAX_UPLOADS = 3;
@@ -59,12 +60,15 @@ export default function App() {
   // The server stamps a job when the upload completes, so two files dropped together can arrive out of order.
   // Each server job keeps the time its local card was created (by job id), and passes it to its item (item_id).
   const placed = useRef(new Map());
-  for (const j of library.jobs) if (j.item_id && placed.current.has(j.id)) placed.current.set(j.item_id, placed.current.get(j.id));
-  const sortKey = useCallback(x => placed.current.get(x.id) ?? x.created_at, []);
+  const sortKey = useCallback(x => sortKeyOf(x, placed.current), []);
   // Queue positions follow the server's arrival order (seq), which never ties.
   const queuedOrder = library.jobs.filter(j => j.status === 'queued').sort((a, b) => a.seq - b.seq).map(j => j.id);
-  const jobs = [...localJobs, ...library.jobs.map(j => j.status === 'queued'
-    ? { ...j, position: queuedOrder.indexOf(j.id) + 1 } : j)].sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
+  const merged = mergeJobs(localJobs, library.jobs.map(j => j.status === 'queued'
+    ? { ...j, position: queuedOrder.indexOf(j.id) + 1 } : j), placed.current, library.settled);
+  // A claimed card's time becomes the job's sort key at once, and passes to its image when the job names it.
+  for (const [id, key] of merged.claims) placed.current.set(id, key);
+  for (const j of [...library.jobs, ...library.settled]) if (j.item_id && placed.current.has(j.id)) placed.current.set(j.item_id, placed.current.get(j.id));
+  const jobs = merged.sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
 
   // Leaving the page while files are still travelling would lose them: let the browser ask first.
   const sending = localJobs.some(j => j.status === 'uploading' || j.status === 'queued');
@@ -130,7 +134,7 @@ export default function App() {
       const created = stamp();
       setLocalJobs(js => [...js, { id, local: true, folder_id: folderId, name: file.name,
         size: file.size, status: 'queued', progress: 0, created_at: created }]);
-      waiting.current.push(() => (patch({ status: 'uploading' }), upload(folderId, file, progress => patch({ progress }))).then(async job => {
+      waiting.current.push(() => (patch({ status: 'uploading' }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024)).then(async job => {
         placed.current.set(job.id, created);
         setUnsent(prev => { if (!prev.length) return prev; const next = withoutSent(prev, folderId, [file]); storeUnsent(next); return next; });
         library.accept(job);
@@ -161,7 +165,7 @@ export default function App() {
         </header>
 
         <main className="body">
-          {unsent.length > 0 && <UnsentNotice groups={unsent} folders={folders}
+          {unsent.length > 0 && <UnsentNotice groups={unsent} folders={folders} loaded={!booting}
             onPick={(folderId, files) => enqueue(folderId, files)} onDismiss={() => saveUnsent([])} />}
           <div className="view" key={tab === 'queue' ? 'queue' : openId || 'root'}>
           {status?.s3_configured === false ? (
@@ -225,7 +229,7 @@ function withoutSent(groups, folderId, files) {
   return groups.map(g => g.folder_id !== folderId ? g : { ...g, names: g.names.filter(n => !sent.has(n)) }).filter(g => g.names.length);
 }
 
-function UnsentNotice({ groups, folders, onPick, onDismiss }) {
+function UnsentNotice({ groups, folders, loaded, onPick, onDismiss }) {
   const total = groups.reduce((n, g) => n + g.names.length, 0);
   return (
     <section className="unsent" aria-label="Ảnh chưa gửi">
@@ -233,7 +237,7 @@ function UnsentNotice({ groups, folders, onPick, onDismiss }) {
       <div className="unsent-main">
         <strong>{total} ảnh chưa gửi khi bạn rời trang</strong>
         {groups.map(g => {
-          const exists = folders.some(f => f.id === g.folder_id);
+          const exists = !loaded || folders.some(f => f.id === g.folder_id); // hide only once the folder is known to be gone
           return (
             <div key={g.folder_id} className="unsent-group">
               <span className="tmeta">«{g.folder_name || 'Thư mục'}»: {g.names.slice(0, 5).join(', ')}{g.names.length > 5 ? `, và ${g.names.length - 5} ảnh khác` : ''}</span>

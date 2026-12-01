@@ -8,8 +8,14 @@ export function useLibrary(folderId, toast) {
   const [error, setError] = useState('');
   const syncRef = useRef(null);
   const refresh = useCallback(() => syncRef.current?.(), []);
-  const accept = job => setData(prev => prev.jobs.some(j => j.id === job.id) || prev.items.some(it => it.id === job.item_id)
-    ? prev : { ...prev, jobs: [job, ...prev.jobs] });
+  // Jobs seen finished. A late upload response (202, status "queued") must not bring one of them back.
+  const settledRef = useRef(new Map());
+  const settle = job => {
+    settledRef.current.set(job.id, job);
+    if (settledRef.current.size > 500) settledRef.current.delete(settledRef.current.keys().next().value);
+  };
+  const accept = job => setData(prev => settledRef.current.has(job.id) || prev.jobs.some(j => j.id === job.id)
+    || prev.items.some(it => it.id === job.item_id) ? prev : { ...prev, jobs: [job, ...prev.jobs] });
 
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -83,6 +89,7 @@ export function useLibrary(folderId, toast) {
       poll: () => { if (!pending) sync(); },
       job(job) {
         if (job.status === 'done') {
+          settle(job);
           // In the open folder the card stays (as "done") until its image is ready; the item handler removes it.
           setData(prev => prev.folderId === job.folder_id && !prev.items.some(it => it.id === job.item_id)
             ? { ...prev, jobs: prev.jobs.map(j => j.id === job.id ? job : j) }
@@ -106,5 +113,5 @@ export function useLibrary(folderId, toast) {
     return () => { syncRef.current = null; clearTimeout(foldersTimer); controller.abort(); unsubscribe(); };
   }, [folderId, toast]);
 
-  return { ...data, error, refresh, accept };
+  return { ...data, error, refresh, accept, settled: [...settledRef.current.values()] };
 }
