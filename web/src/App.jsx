@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
-import { BEAT_MS, beat, byFolder, forget, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
+import { liveTabs, openTab } from './tab.js';
+import { BEAT_MS, beat, byFolder, forget, idsToCheck, tidy, tidyList, newUploadId, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
 import { useLibrary } from './use-library.js';
 
 const MAX_UPLOADS = 3;
@@ -76,19 +77,51 @@ export default function App() {
   const sending = localJobs.some(j => j.status === 'uploading' || j.status === 'queued');
   // The files not yet sent are recorded continuously (names and folder only), so a closed tab can offer them again.
   // Recorded only when a file changes state (not on every progress tick); a heartbeat marks this tab as open.
+  const [tabId, setTabId] = useState(null);
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
   const sendingRecord = JSON.stringify(record(localJobs, folders, ''));
   useEffect(() => {
+    if (!tabId) return;
     const now = new Date().toISOString();
-    saveSending(localStorage, TAB, JSON.parse(sendingRecord).map(e => ({ ...e, since: e.since || now })));
-  }, [sendingRecord]);
+    saveSending(localStorage, tabId, JSON.parse(sendingRecord).map(e => ({ ...e, since: e.since || now })));
+  }, [tabId, sendingRecord]);
+  // Files left from the last visit: this tab before a reload, and tabs that have closed. With Web Locks a closed tab
+  // is known at once; while this tab is open, closed tabs are picked up on focus and every few seconds (a tab must be
+  // seen closed twice, 2.5 s apart, so one that is only reloading is not taken over). Without Web Locks a heartbeat decides.
+  const [notes, setNotes] = useState([]);
+  const changeNotes = fn => setNotes(prev => { const next = fn(prev); if (tabId) saveNotes(localStorage, tabId, next); return next; });
   useEffect(() => {
-    const timer = setInterval(() => beat(localStorage, TAB), BEAT_MS);
-    return () => clearInterval(timer);
-  }, []);
-  // Files left from the last visit (this tab before a reload, or closed tabs). "sending" ones are checked against the
-  // server once the app knows its folders.
-  const [notes, setNotes] = useState(() => takeOver(localStorage, TAB));
-  const changeNotes = fn => setNotes(prev => { const next = fn(prev); saveNotes(localStorage, TAB, next); return next; });
+    let alive = true;
+    let timer;
+    let stopLooking = () => {};
+    const goneSince = new Map();
+    (async () => {
+      const id = await openTab(sessionStorage, locks, newUploadId);
+      if (!alive) return;
+      setTabId(id);
+      setNotes(takeOver(localStorage, id, await liveTabs(locks)));
+      if (!locks) { timer = setInterval(() => beat(localStorage, id), BEAT_MS); return; }
+      const look = async () => {
+        const live = await liveTabs(locks);
+        const now = Date.now();
+        const owners = Object.keys(localStorage).filter(k => /^img\.(sending|unsent)\./.test(k)).map(k => k.slice(k.indexOf('.', 4) + 1));
+        const settled = new Set(live);
+        for (const owner of owners) {
+          if (live.has(owner) || owner === id) { goneSince.delete(owner); continue; }
+          if (!goneSince.has(owner)) goneSince.set(owner, now);
+          if (now - goneSince.get(owner) < 2500) settled.add(owner); // not yet: it may only be reloading
+        }
+        if (!alive || owners.every(o => settled.has(o) || o === id)) return;
+        const taken = takeOver(localStorage, id, settled, now, { ownSending: false });
+        setNotes(taken);
+      };
+      timer = setInterval(look, 3000);
+      window.addEventListener('focus', look);
+      document.addEventListener('visibilitychange', look);
+      stopLooking = () => { window.removeEventListener('focus', look); document.removeEventListener('visibilitychange', look); };
+    })();
+    return () => { alive = false; clearInterval(timer); stopLooking(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const unsent = notes.filter(e => e.state === 'waiting');
   const maybe = notes.filter(e => e.state === 'maybe');
   useEffect(() => {
@@ -147,12 +180,13 @@ export default function App() {
       const id = uid();
       const patch = change => setLocalJobs(js => js.map(j => j.id === id ? { ...j, ...change } : j));
       const created = stamp();
-      setLocalJobs(js => [...js, { id, local: true, folder_id: folderId, name: file.name,
+      const clientId = newUploadId(); // sent with the file: the server keeps it on the job, so this upload can be found again
+      setLocalJobs(js => [...js, { id, local: true, client_upload_id: clientId, folder_id: folderId, name: file.name,
         size: file.size, status: 'queued', progress: 0, created_at: created }]);
-      waiting.current.push(() => (patch({ status: 'uploading', started_at: new Date().toISOString() }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024)).then(async job => {
+      waiting.current.push(() => (patch({ status: 'uploading', started_at: new Date().toISOString() }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024, clientId)).then(async job => {
         placed.current.set(job.id, created);
         returned.current.add(job.id);
-        changeNotes(prev => forget(prev, folderId, file.name));
+        changeNotes(prev => tidyList(forget(prev, folderId, file.name)));
         library.accept(job);
         forgetLocal(id);
         refresh();
@@ -167,35 +201,39 @@ export default function App() {
 
   // Check the files left "sending" against the server: those that arrived are dropped, the rest are unsent, and if the
   // server cannot be asked they are "maybe sent".
-  const checking = useRef(false);
+  // Ask the server which of the recorded uploads it has (by upload id, any status). Sending and "maybe" files are
+  // checked every time new ones are taken over.
+  const checked = useRef(new Set());
+  const knownIds = async ids => {
+    const found = new Set();
+    for (let i = 0; i < ids.length; i += 500) {
+      const { jobs } = await request('jobs?client_upload_id=' + ids.slice(i, i + 500).map(encodeURIComponent).join(','));
+      for (const j of jobs) found.add(j.client_upload_id);
+    }
+    return found;
+  };
   useEffect(() => {
-    if (booting || checking.current || !notes.some(e => e.state === 'sending')) return;
-    checking.current = true;
+    const ids = idsToCheck(notes).filter(id => !checked.current.has(id));
+    const legacy = notes.some(e => e.state === 'sending' && !e.id);
+    if (booting || (!ids.length && !legacy)) return;
+    for (const id of ids) checked.current.add(id);
     (async () => {
-      let server = null;
-      try {
-        if (status?.s3_configured) {
-          const ids = [...new Set(notes.filter(e => e.state === 'sending').map(e => e.folder_id))].filter(id => folders.some(f => f.id === id));
-          const [{ jobs }, ...lists] = await Promise.all([request('jobs'), ...ids.map(id => request('folders/' + encodeURIComponent(id) + '/items'))]);
-          server = { jobs, items: lists.flatMap(l => l.items) };
-        }
-      } catch { server = null; }
-      changeNotes(prev => { const { unsent: u, maybe: m } = reconcile(prev, server, folders.map(f => f.id)); return [...u, ...m]; });
-      checking.current = false;
+      let found = null;
+      try { if (status?.s3_configured) found = await knownIds(ids); } catch { found = null; }
+      changeNotes(prev => tidy(reconcile(prev, found, folders.map(f => f.id))));
     })();
   }, [booting, notes, status, folders]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Picking files again from the notice skips those already in the folder since the visit that was left.
   async function pickAgain(group, files) {
-    let server;
-    try {
-      const [{ jobs }, { items }] = await Promise.all([request('jobs'), request('folders/' + encodeURIComponent(group.folder_id) + '/items')]);
-      server = { jobs, items };
-    } catch (error) { report(error); return; }
-    const { send, skipped } = withoutDuplicates(Array.from(files), group.folder_id, group.since, server.jobs, server.items);
+    let found;
+    // Every recorded file of the folder counts, the arrived ones included: picking the whole selection again skips them.
+    const entries = notes.filter(e => e.folder_id === group.folder_id);
+    try { found = await knownIds(entries.map(e => e.id).filter(Boolean)); } catch (error) { report(error); return; }
+    const { send, skipped } = withoutDuplicates(Array.from(files), entries, found);
     if (skipped.length) {
       toast(`Bỏ qua ${skipped.length} ảnh đã có trong thư mục`, 'wink');
-      changeNotes(prev => skipped.reduce((list, f) => forget(list, group.folder_id, f.name), prev));
+      changeNotes(prev => tidyList(skipped.reduce((list, f) => forget(list, group.folder_id, f.name), prev)));
     }
     if (send.length) {
       enqueue(group.folder_id, send);
@@ -246,22 +284,13 @@ export default function App() {
   );
 }
 
-// This tab's id survives a reload of the same tab, so a reloaded tab gets its own unsent files back.
-const TAB = (() => {
-  try {
-    let id = sessionStorage.getItem('img.tab');
-    if (!id) sessionStorage.setItem('img.tab', (id = Math.random().toString(36).slice(2, 10)));
-    return id;
-  } catch { return Math.random().toString(36).slice(2, 10); }
-})();
-
 function UnsentNotice({ unsent, maybe, folders, loaded, onPick, onDismiss }) {
   const exists = id => !loaded || folders.some(f => f.id === id); // hide the button only once the folder is known to be gone
   // Every name is listed (the list scrolls when long), so none is lost from view.
   const list = g => `«${g.folder_name || 'Thư mục'}» (${g.names.length} ảnh): ${g.names.join(', ')}`;
   const groupRow = g => (
     <div key={g.folder_id} className="unsent-group">
-      <span className="tmeta unsent-names">{list(g)}</span>
+      <span className="tmeta unsent-names" tabIndex={0} role="region" aria-label={`Danh sách ảnh trong «${g.folder_name || 'Thư mục'}»`}>{list(g)}</span>
       {exists(g.folder_id) && <label className="btn primary press retry-file">Tải lại ảnh<input type="file" accept="image/*" multiple
         aria-label={`Tải lại ảnh vào «${g.folder_name}»`} onChange={e => { onPick(g, Array.from(e.target.files)); e.target.value = ''; }} /></label>}
     </div>
@@ -748,12 +777,16 @@ function Empty({ face, title, text }) {
   return <div className="empty"><img src={art('f-' + face)} alt="" width="150" height="150" /><strong>{title}</strong><span className="muted">{text}</span></div>;
 }
 
+// While a modal dialog is open, everything outside it is inert and below it: a toast there is neither seen nor announced.
+// So toasts render inside the topmost open dialog when there is one.
 function Toasts({ toasts }) {
-  return (
+  const host = typeof document !== 'undefined' ? [...document.querySelectorAll('dialog[open]')].pop() : null;
+  const list = (
     <div className="toasts" aria-live="polite">
       {toasts.map((t) => <div key={t.id} className={'toast' + (t.leaving ? ' leaving' : '')}><img src={art('f-' + t.face)} alt="" width="28" height="28" />{t.text}</div>)}
     </div>
   );
+  return host ? createPortal(list, host) : list;
 }
 
 const I = (d) => function Icon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>; };

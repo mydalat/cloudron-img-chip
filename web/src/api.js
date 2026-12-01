@@ -35,7 +35,7 @@ export async function request(path, method = 'GET', data, signal) {
 
 // A server that refuses an oversized upload early may close the connection while the browser is still sending, and a
 // proxy then reports 502 or the request simply fails. For a file over the limit that means "too large", not "offline".
-export function upload(folderId, file, progress, maxBytes) {
+export function upload(folderId, file, progress, maxBytes, clientUploadId) {
   const tooLarge = () => maxBytes && file.size > maxBytes;
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -51,6 +51,7 @@ export function upload(folderId, file, progress, maxBytes) {
       else reject(responseError(xhr.status, xhr.response));
     };
     const form = new FormData();
+    if (clientUploadId) form.append('client_upload_id', clientUploadId); // before the file: read without buffering it
     form.append('file', file);
     xhr.send(form);
   });
