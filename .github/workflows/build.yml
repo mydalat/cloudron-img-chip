@@ -23,7 +23,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -38,7 +38,7 @@ jobs:
       - name: Scan git history with gitleaks
         run: gitleaks git --config .gitleaks.toml --log-opts="--all" --redact --verbose --exit-code 1 .
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Backend tests (pytest, moto S3, real library on pinned upstream samples)
@@ -47,7 +47,7 @@ jobs:
           /tmp/venv/bin/pip install -q --no-deps -r server/requirements.lock -r server/requirements-dev.lock
           /tmp/venv/bin/python -m pytest -q -p no:cacheprovider tests
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -89,17 +89,15 @@ jobs:
           trufflehog filesystem "${out}" --no-update --fail
           gitleaks dir --config .gitleaks.toml --redact --no-banner --exit-code 1 "${out}"
 
-      # Gate 2b: no secret-looking ENV or ARG in the image config or build history.
+      # Gate 2b: no secret-named ENV, ARG or build-arg value in the image config or build history. The gate proves
+      # itself first: its patterns must match S3_SECRET_KEY-style names, and an image carrying one must fail it.
       - name: Check image history and config for secret-named variables
         run: |
-          pattern='(ENV|ARG)[^\n]*[A-Z_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z_]*='
-          if docker history --no-trunc --format '{{.CreatedBy}}' "${IMAGE}" | grep -Ei "${pattern}"; then
-            echo "secret-named ENV/ARG in image history"; exit 1
-          fi
-          if docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" | grep -Ei '^[A-Z_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z_]*='; then
-            echo "secret-named variable in image config"; exit 1
-          fi
-          echo "no secret-named variables"
+          test/check-image-secrets.sh --self-test
+          printf 'FROM %s\nENV S3_SECRET_KEY=selftest-not-a-key\n' "${IMAGE}" | docker build -q -t local/secret-gate-selftest - >/dev/null
+          if test/check-image-secrets.sh local/secret-gate-selftest; then echo "gate did not stop an image with S3_SECRET_KEY"; exit 1; fi
+          docker rmi -f local/secret-gate-selftest >/dev/null
+          test/check-image-secrets.sh "${IMAGE}"
 
       # Only after every gate passed, and only from main or a version tag.
       - name: Push to GHCR
