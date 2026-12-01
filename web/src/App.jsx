@@ -54,8 +54,9 @@ export default function App() {
   const toast = useCallback((text, face = 'happy') => {
     const id = uid();
     setToasts((ts) => [...ts.slice(-2), { id, text, face }]);
-    setTimeout(() => setToasts((ts) => ts.map((t) => (t.id === id ? { ...t, leaving: true } : t))), 2600);
-    setTimeout(() => setToasts((ts) => ts.filter((t) => t.id !== id)), 2800);
+    // 4 s on screen (as Sonner): long enough to read a sentence, and to be seen by a slower tester.
+    setTimeout(() => setToasts((ts) => ts.map((t) => (t.id === id ? { ...t, leaving: true } : t))), 4000);
+    setTimeout(() => setToasts((ts) => ts.filter((t) => t.id !== id)), 4200);
   }, []);
 
   const library = useLibrary(openId, toast);
@@ -295,11 +296,12 @@ function UnsentNotice({ unsent, maybe, folders, loaded, onPick, onDismiss }) {
   const exists = id => !loaded || folders.some(f => f.id === id); // hide the button only once the folder is known to be gone
   // Every name is listed (the list scrolls when long), so none is lost from view.
   const list = g => `«${g.folder_name || 'Thư mục'}» (${g.names.length} ảnh): ${g.names.join(', ')}`;
-  const groupRow = g => (
-    <div key={g.folder_id} className="unsent-group">
-      <span className="tmeta unsent-names" tabIndex={0} role="region" aria-label={`Danh sách ảnh trong «${g.folder_name || 'Thư mục'}»`}>{list(g)}</span>
+  // Each list says which group it belongs to, so the two regions of one folder have distinct names (and keys).
+  const groupRow = (kind, label) => g => (
+    <div key={kind + g.folder_id} className="unsent-group">
+      <span className="tmeta unsent-names" tabIndex={0} role="region" aria-label={`${label} trong «${g.folder_name || 'Thư mục'}»`}>{list(g)}</span>
       {exists(g.folder_id) && <label className="btn primary press retry-file">Tải lại ảnh<input type="file" accept="image/*" multiple
-        aria-label={`Tải lại ảnh vào «${g.folder_name}»`} onChange={e => { onPick(g, Array.from(e.target.files)); e.target.value = ''; }} /></label>}
+        aria-label={`Tải lại ${label.toLowerCase()} vào «${g.folder_name}»`} onChange={e => { onPick(g, Array.from(e.target.files)); e.target.value = ''; }} /></label>}
     </div>
   );
   const groups = byFolder(unsent);
@@ -309,9 +311,9 @@ function UnsentNotice({ unsent, maybe, folders, loaded, onPick, onDismiss }) {
       <img src={art('f-curious')} alt="" width="56" height="56" />
       <div className="unsent-main">
         {groups.length > 0 && <strong>{unsent.length} ảnh chưa gửi khi bạn rời trang</strong>}
-        {groups.map(groupRow)}
+        {groups.map(groupRow('unsent', 'Ảnh chưa gửi'))}
         {doubtful.length > 0 && <strong>{maybe.length} ảnh có thể đã gửi, kiểm thư mục trước khi tải lại</strong>}
-        {doubtful.map(groupRow)}
+        {doubtful.map(groupRow('maybe', 'Ảnh có thể đã gửi'))}
       </div>
       <button className="btn press" onClick={onDismiss}>Bỏ qua</button>
     </section>
