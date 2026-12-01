@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import logging
 import shutil
+import weakref
 from collections.abc import Callable
 from concurrent.futures import Executor, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -85,7 +86,9 @@ class JobQueue:
         self.on_status = on_status or (lambda: None)
         self.job_timeout = job_timeout
         self.executor = executor_factory()
-        self._timed_out: set[int] = set()  # ids of pools killed because one of their jobs ran out of time
+        # Pools killed because one of their jobs ran out of time. Held weakly on the pool objects themselves: an id() can be
+        # reused by a new pool, which would then be mistaken for a killed one and never replaced when it breaks.
+        self._timed_out: weakref.WeakSet[Executor] = weakref.WeakSet()
         self.busy = 0
         self.running: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
@@ -145,7 +148,7 @@ class JobQueue:
         if self.executor is not broken:
             return
         if kill:
-            self._timed_out.add(id(broken))
+            self._timed_out.add(broken)
             stop_executor(broken)
         else:
             broken.shutdown(wait=False, cancel_futures=True)
@@ -153,7 +156,12 @@ class JobQueue:
 
     async def _process(self, job: dict[str, Any], source: Path, work: Path) -> processor.Result:
         ex = self.executor
-        future = asyncio.get_running_loop().run_in_executor(ex, self.process_fn, str(source), str(work), job["ext"])
+        try:
+            future = asyncio.get_running_loop().run_in_executor(ex, self.process_fn, str(source), str(work), job["ext"])
+        except (BrokenProcessPool, RuntimeError):
+            # The pool broke before this job reached it (shutdown or a dead worker): not this job's fault.
+            self._replace_executor(ex)
+            raise _Requeue from None
         try:
             return await asyncio.wait_for(future, self.job_timeout)
         except TimeoutError:
@@ -162,14 +170,14 @@ class JobQueue:
             self._replace_executor(ex, kill=True)
             raise processor.ProcessingError(MSG_TIMEOUT) from None
         except BrokenProcessPool:
-            if id(ex) in self._timed_out:
+            if ex in self._timed_out:
                 raise _Requeue from None
             self._replace_executor(ex)
             raise processor.ProcessingError(MSG_BROKEN) from None
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():  # type: ignore[union-attr]
                 raise  # the app is shutting down
-            if id(ex) in self._timed_out:
+            if ex in self._timed_out:
                 raise _Requeue from None
             # The pool was shut down under this job (replaced after another job broke it).
             raise processor.ProcessingError(MSG_BROKEN) from None

@@ -46,6 +46,62 @@ def test_timeout_requeues_the_other_jobs_of_the_killed_pool(tmp_path):
     asyncio.run(scenario())
 
 
+@mock_aws
+def test_a_real_crash_after_a_timeout_still_replaces_the_pool(tmp_path):
+    """The replacement of a timed-out pool must not be mistaken for it: when it breaks, it is replaced again."""
+    make_bucket()
+    s = settings(tmp_path)
+    db = Database(s.db_path)
+    db.migrate()
+    folder = db.create_folder("A", "happy")
+
+    async def scenario():
+        q = JobQueue(db, Broker(), s.tmp_dir, 1, storage_factory=lambda: Storage(s),
+                     executor_factory=lambda: default_executor(1, 1), process_fn=workers.timed,
+                     upload_delays=(0,), job_timeout=4.0)
+        await asyncio.get_running_loop().run_in_executor(q.executor, os.getpid)
+        stuck, crash, healthy = (make_job(q, folder, name=n) for n in ("stuck.png", "crash.png", "healthy.png"))
+        (q.job_dir(stuck["id"]) / "hang").write_text("1")
+        (q.job_dir(crash["id"]) / "crash").write_text("1")
+        for j in (stuck, crash, healthy):
+            await q.submit(j)
+        await until(lambda: db.get_job(stuck["id"])["status"] == "error", timeout=20)
+        await until(lambda: db.get_job(crash["id"])["status"] == "error", timeout=30)
+        assert db.get_job(crash["id"])["error"] == MSG_BROKEN
+        await until(lambda: db.get_job(healthy["id"])["status"] == "done", timeout=30)
+        assert q.busy == 0
+        await q.close()
+
+    asyncio.run(scenario())
+
+
+@mock_aws
+def test_a_job_waiting_inside_a_timed_out_pool_is_requeued(tmp_path):
+    make_bucket()
+    s = settings(tmp_path)
+    db = Database(s.db_path)
+    db.migrate()
+    folder = db.create_folder("A", "happy")
+
+    async def scenario():
+        # Two slots but one worker: the second job waits inside the pool when the first one times out.
+        q = JobQueue(db, Broker(), s.tmp_dir, 2, storage_factory=lambda: Storage(s),
+                     executor_factory=lambda: default_executor(1, 1), process_fn=workers.timed,
+                     upload_delays=(0,), job_timeout=4.0)
+        await asyncio.get_running_loop().run_in_executor(q.executor, os.getpid)
+        stuck, waiting = make_job(q, folder, name="stuck.png"), make_job(q, folder, name="waiting.png")
+        (q.job_dir(stuck["id"]) / "hang").write_text("1")
+        await q.submit(stuck)
+        await asyncio.sleep(2)  # its own time limit is still running when the stuck job's pool is killed
+        await q.submit(waiting)
+        await until(lambda: db.get_job(stuck["id"])["status"] == "error", timeout=20)
+        await until(lambda: db.get_job(waiting["id"])["status"] == "done", timeout=30)
+        assert db.get_job(waiting["id"])["error"] is None
+        await q.close()
+
+    asyncio.run(scenario())
+
+
 def test_job_cancelled_by_a_pool_swap_is_failed_not_stuck(tmp_path):
     s = settings(tmp_path)
     db = Database(s.db_path)
