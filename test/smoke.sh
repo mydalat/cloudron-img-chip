@@ -35,7 +35,12 @@ wait_ready() {
 }
 no_errors() { ! docker logs "${NAME}" 2>&1 | grep -iE 'Traceback|read-only file system|permission denied'; }
 status_field() { curl -s "http://127.0.0.1:${PORT}/api/status" | jq -r ".$1"; }
-app_env() { docker exec "${NAME}" sh -c 'tr "\0" "\n" < /proc/1/environ' | sed -n "s/^$1=//p"; }
+# The app runs as cloudron; root in the container lacks CAP_SYS_PTRACE and cannot read another user's environ.
+app_env() { docker exec -u cloudron "${NAME}" sh -c 'tr "\0" "\n" < /proc/1/environ' | sed -n "s/^$1=//p"; }
+expect_env() {  # expect_env <name> <value>: non-secret settings only
+  local got; got="$(app_env "$1")"
+  [[ "${got}" == "$2" ]] || { echo "  $1 is [${got}], expected [$2]"; return 1; }
+}
 http_code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 
 echo "=== scenario 1: no S3 settings"
@@ -63,8 +68,8 @@ run "${D2}" -e S3_ENDPOINT=http://s3.invalid -e S3_BUCKET=smoke -e S3_ACCESS_KEY
   -e MAX_UPLOAD_MB=99
 wait_ready
 check "status reports s3_configured=true" test "$(status_field s3_configured)" = true
-check "environment beats the empty env.sh line" test "$(app_env S3_ENDPOINT)" = http://s3.invalid
-check "environment beats the env.sh default" test "$(app_env MAX_UPLOAD_MB)" = 99
+check "environment beats the empty env.sh line" expect_env S3_ENDPOINT http://s3.invalid
+check "environment beats the env.sh default" expect_env MAX_UPLOAD_MB 99
 check "key values never reach the log" sh -c "! docker logs ${NAME} 2>&1 | grep -qF smoke-fake-"
 check "database migrated" docker exec "${NAME}" test -s /app/data/db/app.db
 check "POST without Origin is 403" test "$(http_code -X POST -H 'Content-Type: application/json' -d '{"name":"x"}' "http://127.0.0.1:${PORT}/api/folders")" = 403
@@ -76,8 +81,8 @@ D3="${WORK}/data3"; mkdir -p "${D3}"
 printf 'S3_ENDPOINT=http://s3.from-file.invalid\nS3_BUCKET=from-file\nMAX_UPLOAD_MB=12\n' > "${D3}/env.sh"
 run "${D3}" -e S3_ACCESS_KEY=smoke-fake-access -e S3_SECRET_KEY=smoke-fake-secret
 wait_ready
-check "env.sh fills unset variables" test "$(app_env S3_BUCKET)" = from-file
-check "env.sh value for an unset limit applies" test "$(app_env MAX_UPLOAD_MB)" = 12
+check "env.sh fills unset variables" expect_env S3_BUCKET from-file
+check "env.sh value for an unset limit applies" expect_env MAX_UPLOAD_MB 12
 check "status reports s3_configured=true" test "$(status_field s3_configured)" = true
 
 echo "SMOKE OK"
