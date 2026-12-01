@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { request, upload } from './api.js';
+import { ready, request, upload } from './api.js';
 import { useLibrary } from './use-library.js';
 
 const FACES = ['happy', 'sleepy', 'surprised', 'wink', 'dizzy', 'excited', 'curious', 'love'];
@@ -24,6 +24,11 @@ function fmtBytes(n) {
   if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
+// The API keeps the library's labels; the card says what was removed in Vietnamese. Brand names stay as they are.
+function signalLabel(signal) {
+  const visible = signal.match(/^(.+?) visible watermark\b/i);
+  return visible ? `Đã gỡ watermark ${visible[1]}` : `Đã gỡ ${signal}`;
+}
 function ago(t) {
   const s = Math.round((Date.now() - Date.parse(t)) / 1000);
   if (s < 60) return 'vừa xong';
@@ -46,7 +51,11 @@ export default function App() {
 
   const library = useLibrary(openId, toast);
   const { folders, status, refresh } = library;
-  const jobs = [...localJobs, ...library.jobs].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  // The server stamps a job when the upload completes, so two files dropped together can arrive out of order.
+  // Each server job (and the item that inherits its created_at) keeps the time its local card was created.
+  const placed = useRef(new Map());
+  const sortKey = useCallback(x => placed.current.get(x.created_at) ?? x.created_at, []);
+  const jobs = [...localJobs, ...library.jobs].sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
   const booting = library.folderId === undefined;
   const openFolder = folders.find(f => f.id === openId);
   const report = error => {
@@ -76,9 +85,11 @@ export default function App() {
     for (const file of Array.from(files)) {
       const id = uid();
       const patch = change => setLocalJobs(js => js.map(j => j.id === id ? { ...j, ...change } : j));
+      const created = new Date().toISOString();
       setLocalJobs(js => [...js, { id, local: true, folder_id: folderId, name: file.name,
-        size: file.size, status: 'uploading', progress: 0, created_at: new Date().toISOString() }]);
+        size: file.size, status: 'uploading', progress: 0, created_at: created }]);
       upload(folderId, file, progress => patch({ progress })).then(async job => {
+        placed.current.set(job.created_at, created);
         library.accept(job);
         forgetLocal(id);
         refresh();
@@ -101,7 +112,7 @@ export default function App() {
             <img src={art('f-happy')} alt="" width="36" height="36" />
             <span>img<b>.chip</b></span>
           </button>
-          <Segmented value={tab} onChange={(v) => { setTab(v); if (v === 'queue') setOpenId(null); }}
+          <Segmented label="Màn chính" value={tab} onChange={(v) => { setTab(v); if (v === 'queue') setOpenId(null); }}
             options={[{ value: 'folders', label: 'Thư mục' }, { value: 'queue', label: 'Hàng chờ', badge: jobs.length }]} />
         </header>
 
@@ -115,7 +126,7 @@ export default function App() {
             <QueueView jobs={jobs} folders={folders} onRetry={retry} onClear={dismiss} />
           ) : openFolder ? (
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
-              loading={library.folderId !== openId} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
+              loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
               onBack={() => setOpenId(null)} onUpload={files => enqueue(openId, files)} refresh={refresh} toast={toast} />
           ) : (
             <FoldersView booting={booting} folders={folders} jobs={jobs} onOpen={setOpenId} onCreate={createFolder} usedFaces={folders.map((f) => f.face)} />
@@ -129,13 +140,22 @@ export default function App() {
   );
 }
 
-function Segmented({ value, onChange, options }) {
+function Segmented({ value, onChange, options, label, small }) {
   const idx = options.findIndex((o) => o.value === value);
+  const onKeyDown = (e) => {
+    const last = options.length - 1;
+    const next = { ArrowRight: idx === last ? 0 : idx + 1, ArrowLeft: idx === 0 ? last : idx - 1, Home: 0, End: last }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    onChange(options[next].value);
+    e.currentTarget.querySelectorAll('[role="tab"]')[next].focus();
+  };
   return (
-    <div className="seg" role="tablist" style={{ '--n': options.length }}>
+    <div className={'seg' + (small ? ' small' : '')} role="tablist" aria-label={label} style={{ '--n': options.length }} onKeyDown={onKeyDown}>
       <span className="seg-pill" style={{ transform: `translateX(${idx * 100}%)` }} />
       {options.map((o) => (
-        <button key={o.value} role="tab" aria-selected={o.value === value} className="seg-btn press" onClick={() => onChange(o.value)}>
+        <button key={o.value} role="tab" aria-selected={o.value === value} tabIndex={o.value === value ? 0 : -1}
+          aria-label={o.ariaLabel} className="seg-btn press" onClick={() => onChange(o.value)}>
           {o.label}{o.badge ? <span className="seg-badge">{o.badge}</span> : null}
         </button>
       ))}
@@ -194,7 +214,7 @@ function NewFolderCard({ onDone, used }) {
   );
 }
 
-function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, refresh, toast }) {
+function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast }) {
   const [view, setView] = useState(() => localStorage.getItem('view') || 'grid');
   const [selecting, setSelecting] = useState(false);
   const [sel, setSel] = useState(() => new Set());
@@ -204,6 +224,8 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
   const input = useRef(null);
 
   useEffect(() => localStorage.setItem('view', view), [view]);
+  const firstItems = useRef(null);
+  if (!loading && firstItems.current === null) firstItems.current = new Set(folder.items.map(it => it.id));
 
   const toggle = (id) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const selected = folder.items.filter((i) => sel.has(i.id));
@@ -253,11 +275,8 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
           </div>
         </div>
         <div className="tools">
-          <div className="seg small" role="tablist" style={{ '--n': 2 }}>
-            <span className="seg-pill" style={{ transform: `translateX(${view === 'grid' ? 0 : 100}%)` }} />
-            <button className="seg-btn press" aria-label="Lưới" aria-selected={view === 'grid'} onClick={() => setView('grid')}><GridIcon /></button>
-            <button className="seg-btn press" aria-label="Danh sách" aria-selected={view === 'list'} onClick={() => setView('list')}><ListIcon /></button>
-          </div>
+          <Segmented small label="Kiểu xem" value={view} onChange={setView}
+            options={[{ value: 'grid', label: <GridIcon />, ariaLabel: 'Lưới' }, { value: 'list', label: <ListIcon />, ariaLabel: 'Danh sách' }]} />
           {folder.items.length > 0 && (
             <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => (selecting ? exitSelect() : setSelecting(true))}>{selecting ? 'Xong' : 'Chọn'}</button>
           )}
@@ -276,7 +295,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
 
       {loading ? (
         <div className={view === 'grid' ? 'thumb-grid' : 'thumb-list'}>
-          {Array.from({ length: folder.items.length || 1 }, (_, i) => <div key={i} className="thumb-card skel"><div className="thumb-box shimmer" /><div className="skel-line shimmer" /></div>)}
+          {Array.from({ length: Math.min(Math.max(folder.item_count || 0, 1), 12) }, (_, i) => <div key={i} className="thumb-card skel"><div className="thumb-box shimmer" /><div className="skel-line shimmer" /></div>)}
         </div>
       ) : !folder.items.length && !jobs.length ? (
         <button className="dropzone press" onClick={() => input.current.click()}>
@@ -286,9 +305,9 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
         </button>
       ) : (
         <div className={view === 'grid' ? 'thumb-grid' : 'thumb-list'}>
-          {[...jobs.map((j) => ({ k: Date.parse(j.created_at), j })), ...folder.items.map((it) => ({ k: Date.parse(it.created_at), it }))]
-            .sort((a, b) => b.k - a.k).map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} onRetry={onRetry} onClear={onClear} /> : (
-            <ThumbCard key={it.id} item={it} i={i} selecting={selecting} checked={sel.has(it.id)}
+          {[...jobs.map((j) => ({ k: sortKey(j), j })), ...folder.items.map((it) => ({ k: sortKey(it), it }))]
+            .sort((a, b) => b.k.localeCompare(a.k)).map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} onRetry={onRetry} onClear={onClear} /> : (
+            <ThumbCard key={it.id} item={it} i={i} enter={firstItems.current?.has(it.id)} selecting={selecting} checked={sel.has(it.id)}
               onClick={() => (selecting ? toggle(it.id) : setPreview(it))} onCheck={() => { setSelecting(true); toggle(it.id); }}
               onDownload={() => download([it])} onRename={() => setModal({ type: 'rename', items: [it] })} onDelete={() => setModal({ type: 'delete', items: [it] })} />
           )))}
@@ -319,31 +338,35 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
 }
 
 function SmartImg({ src, alt }) {
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(() => ready.has(src));
   const [failed, setFailed] = useState(false);
   return (
     <div className={'thumb-box' + (loaded || failed ? '' : ' shimmer')}>
       {failed ? <span className="tmeta">Chưa tải được ảnh</span> :
         <img src={src} alt={alt} loading="lazy" decoding="async" className={'pic' + (loaded ? ' in' : '')}
-          onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />}
+          onLoad={() => { ready.add(src); setLoaded(true); }} onError={() => setFailed(true)} />}
     </div>
   );
 }
 
-function ThumbCard({ item, i, selecting, checked, onClick, onCheck, onDownload, onRename, onDelete }) {
+function ThumbCard({ item, i, enter, selecting, checked, onClick, onCheck, onDownload, onRename, onDelete }) {
   const [menu, setMenu] = useState(false);
+  const more = useRef(null);
+  // The menu item disappears when the dialog opens; focus its ⋯ button first so the dialog hands focus back there.
+  const fromMenu = (action) => () => { more.current?.focus(); setMenu(false); action(); };
   return (
-    <div className={'thumb-card enter' + (checked ? ' checked' : '')} style={{ '--i': Math.min(i, 8) }}>
-      <button className="thumb-hit press" onClick={onClick} aria-label={`Xem ${item.name}`}>
+    <div className={'thumb-card' + (enter ? ' enter' : '') + (checked ? ' checked' : '')} style={{ '--i': Math.min(i, 8) }}>
+      <button className="thumb-hit press" onClick={onClick} aria-label={selecting ? `Chọn ${item.name}` : `Xem ${item.name}`}
+        aria-pressed={selecting ? checked : undefined}>
         <SmartImg src={item.thumb_url} alt={item.name} />
       </button>
-      <label className={'check' + (selecting || checked ? ' on' : '')} aria-label="Chọn ảnh">
-        <input type="checkbox" checked={checked} onChange={onCheck} /><span />
+      <label className={'check' + (selecting || checked ? ' on' : '')}>
+        <input type="checkbox" checked={checked} onChange={onCheck} aria-label={`Chọn ${item.name}`} /><span />
       </label>
       <div className="thumb-info">
         <div className="tname" title={item.name}>{item.name}</div>
         <div className="tmeta">{item.width}×{item.height} · {fmtBytes(item.size)} · {ago(item.created_at)}</div>
-        {item.signals?.length > 0 && <div className="chips">{item.signals.map((f) => <span key={f} className="chip">Đã gỡ {f}</span>)}</div>}
+        {item.signals?.length > 0 && <div className="chips">{item.signals.map((f) => <span key={f} className="chip" title={f}>{signalLabel(f)}</span>)}</div>}
       </div>
       {!selecting && (
         <div className="row-actions">
@@ -356,11 +379,11 @@ function ThumbCard({ item, i, selecting, checked, onClick, onCheck, onDownload, 
               e.currentTarget.querySelector('button').focus();
             }
           }}>
-            <button className="icon-btn press" onClick={() => setMenu((m) => !m)} aria-label="Thêm" aria-expanded={menu}><DotsIcon /></button>
+            <button ref={more} className="icon-btn press" onClick={() => setMenu((m) => !m)} aria-label={`Thêm thao tác cho ${item.name}`} aria-expanded={menu}><DotsIcon /></button>
             {menu && (
               <div className="menu">
-                <button className="btn press" onClick={() => { setMenu(false); onRename(); }}><EditIcon /> Đổi tên</button>
-                <button className="btn press danger" onClick={() => { setMenu(false); onDelete(); }}><TrashIcon /> Xoá</button>
+                <button className="btn press" onClick={fromMenu(onRename)}><EditIcon /> Đổi tên</button>
+                <button className="btn press danger" onClick={fromMenu(onDelete)}><TrashIcon /> Xoá</button>
               </div>
             )}
           </div>
@@ -468,11 +491,17 @@ function useExit() {
 
 function Overlay({ label, closing, onCancel, children }) {
   const ref = useRef(null);
-  useEffect(() => {
+  // Remember the opener while rendering: a child's autoFocus moves focus before any effect runs.
+  const [opener] = useState(() => document.activeElement);
+  // Layout effect: the cleanup runs while the dialog is still in the page, so focus goes back to the opener.
+  useLayoutEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
-    return () => dialog.close();
-  }, []);
+    return () => {
+      dialog.close();
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [opener]);
   return (
     <dialog ref={ref} aria-label={label} className={'overlay' + (closing ? ' closing' : '')}
       onCancel={(e) => { e.preventDefault(); onCancel(); }}

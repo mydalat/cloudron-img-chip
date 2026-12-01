@@ -74,3 +74,14 @@ export function subscribe({ connected, poll, job, item, status }) {
   connect();
   return () => { clearInterval(fallback); stream.close(); };
 }
+
+// Thumbnails already decoded in this page: a card that mounts with one shows it at once, without the loading frame.
+export const ready = new Set();
+
+// Decode a thumbnail before its card appears, so a finished job turns into its image without a loading frame.
+export function preload(url) {
+  if (ready.has(url)) return Promise.resolve();
+  const img = new Image();
+  img.src = url;
+  return img.decode().then(() => { ready.add(url); }, () => {});
+}
