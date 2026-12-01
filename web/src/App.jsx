@@ -4,6 +4,7 @@ import { ready, request, upload } from './api.js';
 import { useLibrary } from './use-library.js';
 
 const MAX_UPLOADS = 3;
+const BATCH = 500; // ids per rename/delete request (server limit)
 const FACES = ['happy', 'sleepy', 'surprised', 'wink', 'dizzy', 'excited', 'curious', 'love'];
 const art = (n) => `./art/${n}.webp`;
 // Gương mặt chọn theo tên, tránh trùng với các thư mục đang có khi còn mặt chưa dùng.
@@ -18,6 +19,9 @@ function faceFor(name, used = []) {
 }
 // Lớp nổi (thanh hàng loạt, modal, lớp kéo thả) phải nằm ngoài khung có backdrop-filter, nếu không fixed bị bám theo khung.
 const toBody = (node) => createPortal(node, document.body);
+// Strictly increasing local timestamps: files chosen together get distinct, ordered sort keys.
+let lastStamp = 0;
+const stamp = () => new Date((lastStamp = Math.max(Date.now(), lastStamp + 1))).toISOString();
 const uid = () => Math.random().toString(36).slice(2, 10);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function fmtBytes(n) {
@@ -56,7 +60,18 @@ export default function App() {
   // Each server job (and the item that inherits its created_at) keeps the time its local card was created.
   const placed = useRef(new Map());
   const sortKey = useCallback(x => placed.current.get(x.created_at) ?? x.created_at, []);
-  const jobs = [...localJobs, ...library.jobs].sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
+  const queuedOrder = library.jobs.filter(j => j.status === 'queued').map(j => j.created_at).sort();
+  const jobs = [...localJobs, ...library.jobs.map(j => j.status === 'queued'
+    ? { ...j, position: queuedOrder.indexOf(j.created_at) + 1 } : j)].sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
+
+  // Leaving the page while files are still travelling would lose them: let the browser ask first.
+  const sending = localJobs.some(j => j.status === 'uploading' || j.status === 'queued');
+  useEffect(() => {
+    if (!sending) return;
+    const ask = e => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [sending]);
   const booting = library.folderId === undefined;
   const openFolder = folders.find(f => f.id === openId);
   const report = error => {
@@ -100,7 +115,7 @@ export default function App() {
     for (const file of Array.from(files)) {
       const id = uid();
       const patch = change => setLocalJobs(js => js.map(j => j.id === id ? { ...j, ...change } : j));
-      const created = new Date().toISOString();
+      const created = stamp();
       setLocalJobs(js => [...js, { id, local: true, folder_id: folderId, name: file.name,
         size: file.size, status: 'queued', progress: 0, created_at: created }]);
       waiting.current.push(() => (patch({ status: 'uploading' }), upload(folderId, file, progress => patch({ progress }))).then(async job => {
@@ -259,8 +274,10 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
   async function remove(ids) {
     setModal(null);
     try {
-      const { deleted } = await request('items/delete', 'POST', { ids });
-      toast(`Đã xoá ${deleted.length} ảnh khỏi S3`, 'wink');
+      const deleted = [];
+      for (let i = 0; i < ids.length; i += BATCH) deleted.push(...(await request('items/delete', 'POST', { ids: ids.slice(i, i + BATCH) })).deleted);
+      if (deleted.length < ids.length) toast(`Đã xoá ${deleted.length}/${ids.length} ảnh, còn ${ids.length - deleted.length} ảnh chưa xoá được, thử lại sau`, 'dizzy');
+      else toast(`Đã xoá ${deleted.length} ảnh khỏi S3`, 'wink');
       setPreview(null);
       exitSelect();
     } catch (error) { toast(error.message, 'dizzy'); }
@@ -269,7 +286,9 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
   async function rename(map) {
     setModal(null);
     try {
-      const { items } = await request('items/rename', 'POST', { items: Object.entries(map).map(([id, name]) => ({ id, name })) });
+      const entries = Object.entries(map).map(([id, name]) => ({ id, name }));
+      const items = [];
+      for (let i = 0; i < entries.length; i += BATCH) items.push(...(await request('items/rename', 'POST', { items: entries.slice(i, i + BATCH) })).items);
       setPreview(prev => items.find(it => it.id === prev?.id) || prev);
       toast('Đã đổi tên');
       exitSelect();

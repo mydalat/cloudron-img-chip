@@ -5,6 +5,7 @@ const messages = {
   507: 'Máy chủ không còn đủ dung lượng để nhận ảnh.',
 };
 const offline = 'Không kết nối được với máy chủ. Hãy kiểm tra kết nối và thử lại.';
+const signedOut = 'Phiên đăng nhập đã hết. Hãy tải lại trang để đăng nhập lại.';
 
 function responseError(status, body) {
   return Object.assign(new Error(body?.message || messages[status] || 'Máy chủ chưa thể hoàn tất yêu cầu.'), {
@@ -16,7 +17,7 @@ export async function request(path, method = 'GET', data, signal) {
   let response;
   try {
     response = await fetch('/api/' + path, {
-      method, signal,
+      method, signal, redirect: 'manual',
       headers: data ? { 'Content-Type': 'application/json' } : undefined,
       body: data ? JSON.stringify(data) : undefined,
     });
@@ -24,6 +25,8 @@ export async function request(path, method = 'GET', data, signal) {
     if (signal?.aborted) throw error;
     throw new Error(offline);
   }
+  // Cloudron sends an expired session to its sign-in page; a redirect here means "sign in again", not "offline".
+  if (response.type === 'opaqueredirect') throw Object.assign(new Error(signedOut), { code: 'signed_out' });
   if (response.status === 204) return;
   const body = await response.json().catch(() => null);
   if (!response.ok || !body) throw responseError(response.status, body);

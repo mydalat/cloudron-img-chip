@@ -15,12 +15,20 @@ export function useLibrary(folderId, toast) {
     const controller = new AbortController();
     const read = path => request(path, 'GET', undefined, controller.signal);
     // A finished job keeps its card until the image's thumbnail is decoded; then both change in one update.
+    // The item's own job is the one that names it (item_id) or, before its "done" event, the job of the same folder
+    // stamped with the same created_at that is uploading it. Other jobs are left alone.
+    const ownJob = item => j => j.item_id === item.id
+      || (j.status === 'uploading' && j.folder_id === item.folder_id && j.created_at === item.created_at);
     const swapIn = item => preload(item.thumb_url).then(() => {
       if (controller.signal.aborted) return;
       setData(prev => {
-        const jobs = prev.jobs.filter(j => j.item_id !== item.id && j.created_at !== item.created_at);
-        if (prev.folderId !== item.folder_id) return { ...prev, jobs };
-        return { ...prev, jobs, items: [item, ...prev.items.filter(it => it.id !== item.id)] };
+        const isOwn = ownJob(item);
+        const jobs = prev.jobs.filter(j => !isOwn(j));
+        const known = prev.items.some(it => it.id === item.id);
+        const folders = known ? prev.folders : prev.folders.map(f => f.id !== item.folder_id ? f
+          : { ...f, item_count: f.item_count + 1, latest_at: !f.latest_at || item.created_at > f.latest_at ? item.created_at : f.latest_at });
+        if (prev.folderId !== item.folder_id) return { ...prev, jobs, folders };
+        return { ...prev, jobs, folders, items: [item, ...prev.items.filter(it => it.id !== item.id)] };
       });
     });
     let pending = false;
@@ -74,12 +82,13 @@ export function useLibrary(folderId, toast) {
         setData(prev => ({ ...prev, jobs: [job, ...prev.jobs.filter(j => j.id !== job.id)] }));
         if (pending) version++;
       },
+      // Events carry what changed; a full reload happens only on (re)connect, on the polling fallback and on request.
       item(item) {
-        swapIn(item).then(sync);
+        swapIn(item);
       },
       status(status) {
         setData(prev => ({ ...prev, status }));
-        sync();
+        if (!status.s3_configured) sync();
       },
     });
     syncRef.current = sync;
