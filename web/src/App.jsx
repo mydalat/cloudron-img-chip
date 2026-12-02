@@ -450,7 +450,10 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
       setPreview(null);
       exitSelect();
     } catch (error) { toast(error.message, 'dizzy'); }
-    refresh();
+    // This tab's own events have arrived by the time the response and a fresh read are in; an image that could not be
+    // deleted and is deleted later elsewhere must be announced like any other.
+    await refresh();
+    for (const id of ids) deleting.current.delete(id);
   }
   async function rename(map) {
     setModal(null);

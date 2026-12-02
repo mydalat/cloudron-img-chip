@@ -1,6 +1,7 @@
 """Other tabs learn about folder creation, renames and deletions through server-sent events published on the loop."""
 
 import asyncio
+import sqlite3
 
 import pytest
 
@@ -86,3 +87,37 @@ def test_a_delete_that_removes_nothing_publishes_nothing(client, published, monk
     r = client.post("/api/items/delete", json={"ids": [items[0]["id"]]}, headers=ORIGIN)
     assert r.json() == {"deleted": []}
     assert library_events(published) == []
+
+
+def fail_on_second_call(monkeypatch, method):
+    original = getattr(Database, method)
+    calls = []
+
+    def flaky(self, *args):
+        calls.append(args)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("database is locked")
+        return original(self, *args)
+
+    monkeypatch.setattr(Database, method, flaky)
+
+
+def test_an_error_part_way_through_a_delete_still_announces_what_was_deleted(client, published, monkeypatch):
+    f, items = upload_two(client)
+    fail_on_second_call(monkeypatch, "delete_item")
+    published.clear()
+    with pytest.raises(sqlite3.OperationalError):
+        client.post("/api/items/delete", json={"ids": [it["id"] for it in items]}, headers=ORIGIN)
+    assert library_events(published) == [("items_deleted", {"folder_id": f["id"], "ids": [items[0]["id"]]}, True)]
+
+
+def test_an_error_part_way_through_a_rename_still_announces_what_was_renamed(client, published, monkeypatch):
+    f, items = upload_two(client)
+    fail_on_second_call(monkeypatch, "rename_item")
+    published.clear()
+    with pytest.raises(sqlite3.OperationalError):
+        client.post("/api/items/rename", json={"items": [{"id": it["id"], "name": f"{n}.png"} for n, it in enumerate(items)]},
+                    headers=ORIGIN)
+    events = library_events(published)
+    assert [(e, d["folder_id"], [(i["id"], i["name"]) for i in d["items"]], loop) for e, d, loop in events] == [
+        ("items_renamed", f["id"], [(items[0]["id"], "0.png")], True)]

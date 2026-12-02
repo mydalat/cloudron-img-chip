@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { preload, request, subscribe } from './api.js';
-import { applyDeleted, applyRenamed } from './library-events.js';
+import { applyDeleted, applyRenamed, withLatestName } from './library-events.js';
 
 // Each snapshot belongs to one opened folder. Invalidate in-flight reads when a
 // newer event arrives so old queue positions or finished jobs cannot reappear.
@@ -38,10 +38,13 @@ export function useLibrary(folderId, toast) {
     // stamped with the same created_at that is uploading it. Other jobs are left alone.
     const ownJob = item => j => j.item_id === item.id
       || (j.status === 'uploading' && j.folder_id === item.folder_id && j.created_at === item.created_at);
-    // Images deleted while this folder is open: a thumbnail still decoding must not bring one back.
+    // Images deleted or renamed while this folder is open: a thumbnail still decoding must not bring one back, nor
+    // insert it under its old name.
     const gone = new Set();
-    const swapIn = item => preload(item.thumb_url).then(() => {
-      if (controller.signal.aborted || gone.has(item.id)) return;
+    const names = new Map();
+    const swapIn = found => preload(found.thumb_url).then(() => {
+      if (controller.signal.aborted || gone.has(found.id)) return;
+      const item = withLatestName(found, names);
       setData(prev => {
         const isOwn = ownJob(item);
         const jobs = prev.jobs.filter(j => !isOwn(j));
@@ -109,6 +112,7 @@ export function useLibrary(folderId, toast) {
       // Another tab (or person) renamed or deleted images, or created a folder. A full read already in flight may
       // carry the old state, so it is read again.
       items_renamed(event) {
+        for (const it of event.items) names.set(it.id, it.name);
         setData(prev => applyRenamed(prev, event));
         if (pending) version++;
       },

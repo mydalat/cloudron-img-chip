@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response, Streamin
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from . import housekeeping
 from .config import MAX_MEGAPIXELS, VERSION, Resources, Settings, job_weight
@@ -206,8 +207,8 @@ def create_app(
     def list_folders() -> dict[str, Any]:
         return {"folders": [folder_view(f) for f in state["db"].list_folders()]}
 
-    # Mutations other tabs must see: the blocking work (SQLite, S3) runs in a thread, the event is published on the loop
-    # afterwards (Broker.publish is not thread-safe).
+    # Mutations other tabs must see: the blocking work (SQLite, S3) runs in the request threadpool, the event is published
+    # on the loop afterwards (Broker.publish is not thread-safe).
     @app.post("/api/folders", status_code=201, dependencies=mutating)
     async def create_folder(body: FolderIn) -> dict[str, Any]:
         name = valid_name(body.name)
@@ -219,7 +220,7 @@ def create_app(
             except sqlite3.IntegrityError:
                 raise ApiError(409, "name_taken", f"Đã có thư mục «{name}».") from None
 
-        view = await asyncio.to_thread(create)
+        view = await run_in_threadpool(create)
         state["broker"].publish("folder", view)
         return view
 
@@ -322,7 +323,11 @@ def create_app(
     async def rename_items(body: RenameIn) -> dict[str, Any]:
         names = {e.id: valid_name(e.name) for e in body.items}
 
-        def rename() -> list[dict[str, Any]]:
+        # Each image is written on its own: an error part-way (a locked database) leaves the earlier ones renamed, so
+        # those are announced anyway before the error goes on.
+        renamed: list[dict[str, Any]] = []
+
+        def rename() -> None:
             items = items_or_404(list(names))
             st, db = storage(), state["db"]
             for item in items:
@@ -332,19 +337,22 @@ def create_app(
                 except Exception as exc:  # noqa: BLE001 - the index is the source of the shown name; S3 metadata is the backup
                     log.warning("item %s: name metadata not updated: %s", item["id"], type(exc).__name__)
                 db.rename_item(item["id"], names[item["id"]])
-            return [item_view(i) for i in db.get_items(list(names))]
+                renamed.append(item_view({**item, "name": names[item["id"]]}))
 
-        views = await asyncio.to_thread(rename)
-        for folder_id, group in by_folder(views).items():
-            state["broker"].publish("items_renamed", {"folder_id": folder_id, "items": group})
-        return {"items": views}
+        try:
+            await run_in_threadpool(rename)
+        finally:
+            for folder_id, group in by_folder(renamed).items():
+                state["broker"].publish("items_renamed", {"folder_id": folder_id, "items": group})
+        return {"items": renamed}
 
     @app.post("/api/items/delete", dependencies=mutating)
     async def delete_items(body: DeleteIn) -> dict[str, Any]:
-        def delete() -> list[dict[str, Any]]:
+        deleted: list[dict[str, Any]] = []  # kept here: an error part-way still announces the images already deleted
+
+        def delete() -> None:
             items = items_or_404(body.ids)
             st, db = storage(), state["db"]
-            deleted = []
             for item in items:
                 try:
                     st.delete(item["s3_key"])
@@ -354,11 +362,12 @@ def create_app(
                     continue
                 db.delete_item(item["id"])
                 deleted.append(item)
-            return deleted
 
-        deleted = await asyncio.to_thread(delete)
-        for folder_id, group in by_folder(deleted).items():
-            state["broker"].publish("items_deleted", {"folder_id": folder_id, "ids": [i["id"] for i in group]})
+        try:
+            await run_in_threadpool(delete)
+        finally:
+            for folder_id, group in by_folder(deleted).items():
+                state["broker"].publish("items_deleted", {"folder_id": folder_id, "ids": [i["id"] for i in group]})
         return {"deleted": [i["id"] for i in deleted]}
 
     def redirect(url: str, cache: bool) -> RedirectResponse:

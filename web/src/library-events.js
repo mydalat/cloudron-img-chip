@@ -1,3 +1,9 @@
+// The latest name of an image renamed while its card was not shown yet (its thumbnail still decoding): applied when the
+// card is inserted, so a rename that arrived in between is not undone.
+export function withLatestName(item, names) {
+  return names.has(item.id) && names.get(item.id) !== item.name ? { ...item, name: names.get(item.id) } : item;
+}
+
 // Changes made in another tab (or by another person), applied to the open folder's snapshot.
 // Both are idempotent: the tab that made the change receives its own event and nothing changes twice.
 

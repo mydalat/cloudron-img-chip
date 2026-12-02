@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyDeleted, applyRenamed } from './library-events.js';
+import { applyDeleted, applyRenamed, withLatestName } from './library-events.js';
 
 const item = (id, name, folder_id = 'f1') => ({ id, name, folder_id });
 const base = { folderId: 'f1', items: [item('a', 'a.png'), item('b', 'b.png')], jobs: [], folders: [] };
@@ -28,4 +28,14 @@ test('a delete already applied, or in another folder, returns the same snapshot'
   const once = applyDeleted(base, { folder_id: 'f1', ids: ['a'] });
   assert.equal(applyDeleted(once, { folder_id: 'f1', ids: ['a'] }), once);
   assert.equal(applyDeleted(base, { folder_id: 'f2', ids: ['a'] }), base);
+});
+
+test('an image inserted after its rename event takes the new name; others are left as they are', () => {
+  const names = new Map([['b', 'mới.png']]);
+  const late = item('b', 'b.png');
+  assert.deepEqual(withLatestName(late, names), item('b', 'mới.png'));
+  const other = item('a', 'a.png');
+  assert.equal(withLatestName(other, names), other);
+  const same = item('b', 'mới.png');
+  assert.equal(withLatestName(same, names), same);
 });
