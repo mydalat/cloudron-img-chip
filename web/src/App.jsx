@@ -371,7 +371,7 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces }) {
       <div className="section-head">
         <div>
           <h1>Thư mục</h1>
-          <p className="muted">{booting ? 'Đang tải…' : `${folders.length} thư mục · ảnh đã gỡ watermark lưu trên S3`}</p>
+          <p className="muted">{booting ? 'Đang tải…' : `${folders.length} thư mục`}</p>
         </div>
         <button className="btn primary press" onClick={() => setCreating(true)} disabled={booting}>
           <PlusIcon /> Thư mục mới
