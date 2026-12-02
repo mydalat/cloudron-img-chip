@@ -1,3 +1,6 @@
+[0.2.12]
+* Xoá thư mục: thanh dưới đáy báo xong ngay khi các thư mục đang xoá biến mất khỏi màn hình (con số «Đang xoá N thư mục…» chỉ đếm thư mục còn lại), không còn đứng ở «Đang xoá» thừa trong lúc chờ máy chủ trả lời; kết quả chỉ báo một lần.
+
 [0.2.11]
 * Xoá thư mục kèm toàn bộ ảnh bên trong. Ở màn Thư mục, bấm «Chọn», đánh dấu một hay nhiều thư mục (có «Chọn tất cả»), rồi bấm «Xoá» ở thanh dưới đáy. Trong một thư mục có ảnh, nút thùng rác cạnh «Chọn» xoá chính thư mục đó; thư mục trống vẫn có nút «Xoá thư mục». Hộp xác nhận ghi rõ số thư mục và số ảnh sẽ mất («Xoá 3 thư mục và 128 ảnh bên trong. Ảnh bị xoá khỏi kho, không khôi phục được.»), và phải giữ nút để xoá.
 * Trong lúc xoá, các thư mục đó mờ đi với chữ «Đang xoá…», không mở hay chọn được, thanh dưới đáy ghi «Đang xoá N thư mục…»; xong thì app báo kết quả. Thư mục đang có ảnh tải lên hay đang xử lý thì không bị xoá (nút thùng rác trong thư mục cũng ẩn khi đó): app báo «thử lại sau» và giữ nguyên thư mục. Nếu kho ảnh lỗi, không phản hồi hay xoá quá lâu, app dừng gọn trong chưa tới một phút, báo «còn ảnh chưa xoá, bấm xoá lại để tiếp tục», các ảnh chưa xoá vẫn nằm trong thư mục. Ảnh còn chờ gửi vào thư mục vừa bị xoá được huỷ kèm thông báo. Ai đang mở thư mục bị xoá ở tab hay máy khác sẽ được đưa về màn Thư mục kèm thông báo. Ô «Chọn tất cả» hiện trạng thái chọn một phần.
