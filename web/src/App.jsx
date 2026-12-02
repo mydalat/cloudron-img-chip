@@ -588,7 +588,7 @@ function ThumbCard({ item, i, enter, selecting, checked, onClick, onCheck, onDow
   // The menu item disappears when the dialog opens; focus its ⋯ button first so the dialog hands focus back there.
   const fromMenu = (action) => () => { more.current?.focus(); setMenu(false); action(); };
   return (
-    <div className={'thumb-card' + (enter ? ' enter' : '') + (checked ? ' checked' : '')} style={{ '--i': Math.min(i, 8) }}>
+    <div className={'thumb-card' + (enter ? ' enter' : '') + (checked ? ' checked' : '') + (menu ? ' menu-open' : '')} style={{ '--i': Math.min(i, 8) }}>
       <button className="thumb-hit press" onClick={onClick} aria-label={selecting ? `Chọn ${item.name}` : `Xem ${item.name}`}
         aria-pressed={selecting ? checked : undefined}>
         <SmartImg src={item.thumb_url} alt={item.name} />

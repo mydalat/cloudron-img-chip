@@ -47,6 +47,10 @@ nội bộ nào được vào repo, image, CI hay log.
   (`ss -ltnp 'sport = :<cổng>'` để tìm tiến trình).
 - Test: `flock -n /tmp/img-chip-pytest.lock timeout 600 .venv/bin/python -m pytest -q tests` (không chạy chồng nhiều lượt); `cd web &&
   npm test && npm run build`.
+- Đích trình duyệt: Safari/iOS 15 trở lên (nhân viên dùng iPhone cũ). `web/vite.config.js` đặt `build.target` và `build.cssTarget`
+  cho Safari/iOS 15, Chrome/Edge/Firefox 100. Không bỏ hai dòng này: đích mặc định của Vite 8 là Safari 16.4, khi đó bộ nén CSS viết lại
+  `(max-width: …)` thành dạng range `(width <= …)` mà Safari cũ bỏ qua. `web/src/build-css.test.js` (trong `npm test`) build thử và hỏng
+  nếu CSS có media query dạng range, `:has()`, hoặc `dvh`/`svh`/`lvh` không có giá trị `vh` dự phòng ngay trước trong cùng luật.
 - Không để worker mồ côi: worker xử lý ảnh tự thoát khi tiến trình cha chết, và `JobQueue.close()` dừng hẳn chúng. Sau một lượt test, kiểm
   không còn tiến trình `multiprocessing.spawn` có PPID 1: `ps -eo pid,ppid,args | awk '$2==1 && /spawn_main/'`.
 

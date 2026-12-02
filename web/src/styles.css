@@ -37,9 +37,9 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .press { transition: transform var(--dur-press) var(--ease-out); }
 .press:active { transform: scale(0.97); }
 
-.stage { min-height: 100dvh; padding: 24px; display: flex; justify-content: center; }
+.stage { min-height: 100vh; min-height: 100dvh; padding: 24px; display: flex; justify-content: center; }
 .shell {
-  width: min(1180px, 100%); min-height: calc(100dvh - 48px); display: flex; flex-direction: column;
+  width: min(1180px, 100%); min-height: calc(100vh - 48px); min-height: calc(100dvh - 48px); display: flex; flex-direction: column;
   background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
   border: 1px solid rgba(255, 255, 255, 0.9); border-radius: 30px; box-shadow: 0 30px 80px rgba(40, 80, 140, 0.16);
   overflow: clip;
@@ -181,7 +181,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .thumb-list { display: flex; flex-direction: column; gap: 8px; }
 .thumb-list .thumb-card { overflow: visible; display: grid; grid-template-columns: 96px 1fr auto; align-items: center; }
 .thumb-list .thumb-hit, .thumb-list .thumb-box { width: 96px; height: 72px; aspect-ratio: auto; }
-.thumb-card:has(.menu) { z-index: 4; }
+/* A class, not :has(): Safari before 15.4 drops a rule whose selector it cannot parse */
+.thumb-card.menu-open { z-index: 4; }
 .thumb-list .thumb-hit, .thumb-list .job-box { overflow: hidden; border-radius: 17px 0 0 17px; }
 .thumb-list .row-actions { position: static; padding-right: 10px; }
 
@@ -263,8 +264,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .modal-actions { display: flex; gap: 8px; margin-top: 18px; width: 100%; }
 .modal-actions .btn { flex: 1; justify-content: center; }
 @keyframes modal { from { opacity: 0; transform: scale(0.96); } }
-.lightbox { width: min(1000px, 100%); max-height: calc(100dvh - 32px); background: #fff; border-radius: 24px; overflow: hidden; display: flex; flex-direction: column; animation: modal 240ms var(--ease-out); }
-.lb-img .thumb-box { aspect-ratio: auto; height: min(70dvh, 680px); background: #f4f5f7; }
+.lightbox { width: min(1000px, 100%); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); background: #fff; border-radius: 24px; overflow: hidden; display: flex; flex-direction: column; animation: modal 240ms var(--ease-out); }
+.lb-img .thumb-box { aspect-ratio: auto; height: min(70vh, 680px); height: min(70dvh, 680px); background: #f4f5f7; }
 .lb-img .thumb-box .pic { object-fit: contain; }
 .lb-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 
@@ -289,7 +290,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 @media (max-width: 720px) {
   .stage { padding: 0; }
   .section-head > .btn.primary { width: 100%; }
-  .shell { border-radius: 0; min-height: 100dvh; border: 0; box-shadow: none; }
+  .shell { border-radius: 0; min-height: 100vh; min-height: 100dvh; border: 0; box-shadow: none; }
   .top { grid-template-columns: auto 1fr auto; padding: 10px 12px; padding-top: calc(10px + env(safe-area-inset-top)); }
   .top .seg { justify-self: center; }
   .seg-btn { padding: 8px 14px; font-size: 14px; }
