@@ -68,6 +68,10 @@ MIGRATIONS: list[str] = [
 ACTIVE = ("queued", "processing", "uploading")
 
 
+class FolderMissing(LookupError):
+    """The folder a job was uploaded into no longer exists (deleted while the file was arriving)."""
+
+
 def now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -146,6 +150,26 @@ class Database:
         assert folder is not None
         return folder
 
+    def delete_empty_folder(self, folder_id: str) -> str:
+        """'deleted', 'missing', or 'busy' when it still has an image or an unfinished job.
+
+        One immediate transaction, so an upload registering its job (insert_job) runs entirely before or after it:
+        either the job makes the folder busy, or the job finds the folder gone. Finished and failed jobs of the folder go
+        with it (their rows reference it)."""
+        with self.tx() as conn:
+            if conn.execute("SELECT 1 FROM folders WHERE id = ?", (folder_id,)).fetchone() is None:
+                return "missing"
+            busy = conn.execute(
+                f"""SELECT EXISTS (SELECT 1 FROM items WHERE folder_id = ?)
+                       OR EXISTS (SELECT 1 FROM jobs WHERE folder_id = ? AND status IN ({','.join('?' * len(ACTIVE))}))""",
+                (folder_id, folder_id, *ACTIVE),
+            ).fetchone()[0]
+            if busy:
+                return "busy"
+            conn.execute("DELETE FROM jobs WHERE folder_id = ?", (folder_id,))
+            conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
+            return "deleted"
+
     def used_faces(self) -> list[str]:
         with self.connect() as conn:
             return [r[0] for r in conn.execute("SELECT face FROM folders")]
@@ -184,7 +208,10 @@ class Database:
 
     # jobs
     def insert_job(self, job: dict[str, Any]) -> None:
+        """Raises FolderMissing when the folder was deleted after the upload started."""
         with self.tx() as conn:
+            if conn.execute("SELECT 1 FROM folders WHERE id = ?", (job["folder_id"],)).fetchone() is None:
+                raise FolderMissing(job["folder_id"])
             conn.execute(
                 """INSERT INTO jobs (id, folder_id, name, size, megapixels, weight, ext, status, created_at, client_upload_id)
                    VALUES (:id, :folder_id, :name, :size, :megapixels, :weight, :ext, 'queued', :created_at, :client_upload_id)""",

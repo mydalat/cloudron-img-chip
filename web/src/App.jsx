@@ -147,6 +147,26 @@ export default function App() {
     } catch (error) { report(error); }
   }
 
+  // An open folder that disappears from the list (deleted here, in another tab or by another person) closes. Only a
+  // deletion made elsewhere is announced: this tab's own one has its own notice.
+  const deletingFolder = useRef(null);
+  useEffect(() => {
+    if (booting || !openId || folders.some(f => f.id === openId)) return;
+    setOpenId(null);
+    if (deletingFolder.current !== openId) toast('Thư mục này vừa bị xoá ở nơi khác', 'dizzy');
+  }, [booting, openId, folders]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function deleteFolder(folder) {
+    deletingFolder.current = folder.id;
+    try {
+      await request('folders/' + encodeURIComponent(folder.id), 'DELETE');
+      setOpenId(null);
+      toast(`Đã xoá thư mục «${folder.name}»`, 'wink');
+    } catch (error) { report(error); }
+    await refresh();
+    deletingFolder.current = null;
+  }
+
   const forgetLocal = id => setLocalJobs(js => js.filter(j => j.id !== id));
   async function clearError(job) {
     if (job.local) forgetLocal(job.id);
@@ -279,7 +299,8 @@ export default function App() {
           ) : openFolder ? (
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
               loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
-              onBack={() => setOpenId(null)} onUpload={files => enqueue(openId, files)} refresh={refresh} toast={toast} />
+              onBack={() => setOpenId(null)} onUpload={files => enqueue(openId, files)} refresh={refresh} toast={toast}
+              onDeleteFolder={() => deleteFolder(openFolder)} />
           ) : (
             <FoldersView booting={booting} folders={folders} jobs={jobs} onOpen={setOpenId} onCreate={createFolder} usedFaces={folders.map((f) => f.face)} />
           )}
@@ -394,7 +415,7 @@ function NewFolderCard({ onDone, used }) {
   );
 }
 
-function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast }) {
+function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder }) {
   const [view, setView] = useState(() => localStorage.getItem('view') || 'grid');
   const [selecting, setSelecting] = useState(false);
   const [sel, setSel] = useState(() => new Set());
@@ -487,6 +508,9 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
           {folder.items.length > 0 && (
             <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => (selecting ? exitSelect() : setSelecting(true))}>{selecting ? 'Xong' : 'Chọn'}</button>
           )}
+          {!loading && !folder.items.length && !jobs.length && (
+            <button className="btn danger press" onClick={() => setModal({ type: 'delete-folder' })}><TrashIcon /> Xoá thư mục</button>
+          )}
           <button className="btn primary press upload-inline" aria-label="Tải ảnh lên" onClick={() => input.current.click()}><UploadIcon /> <span className="hide-sm">Tải ảnh lên</span></button>
           <input ref={input} type="file" accept="image/*" multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
         </div>
@@ -539,6 +563,8 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
       {preview && toBody(<Preview item={preview} onClose={() => setPreview(null)} onDownload={() => download([preview])}
         onRename={() => setModal({ type: 'rename', items: [preview] })} onDelete={() => setModal({ type: 'delete', items: [preview] })} />)}
       {modal?.type === 'delete' && toBody(<DeleteModal items={modal.items} onCancel={() => setModal(null)} onConfirm={() => remove(modal.items.map((i) => i.id))} />)}
+      {modal?.type === 'delete-folder' && toBody(<DeleteModal label="Xoá thư mục" title={`Xoá thư mục «${folder.name}»?`}
+        text="Thư mục đang trống. Xoá rồi thì không khôi phục được." onCancel={() => setModal(null)} onConfirm={() => { setModal(null); onDeleteFolder(); }} />)}
       {modal?.type === 'rename' && toBody(<RenameModal items={modal.items} onCancel={() => setModal(null)} onSave={rename} />)}
     </section>
   );
@@ -741,7 +767,7 @@ function Preview({ item, onClose, onDownload, onRename, onDelete }) {
   );
 }
 
-function DeleteModal({ items, onCancel, onConfirm }) {
+function DeleteModal({ items = [], label = 'Xoá ảnh', title = `Xoá ${items.length} ảnh?`, text = 'Ảnh sẽ bị xoá khỏi S3 và không khôi phục được.', onCancel, onConfirm }) {
   const [holding, setHolding] = useState(false);
   const [closing, exit] = useExit();
   const timer = useRef(null);
@@ -761,11 +787,11 @@ function DeleteModal({ items, onCancel, onConfirm }) {
   }, [stop]);
   const cancel = () => exit(onCancel);
   return (
-    <Overlay label="Xoá ảnh" closing={closing} onCancel={cancel}>
+    <Overlay label={label} closing={closing} onCancel={cancel}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <img src={art('f-surprised')} alt="" width="96" height="96" />
-        <h2>Xoá {items.length} ảnh?</h2>
-        <p className="muted">Ảnh sẽ bị xoá khỏi S3 và không khôi phục được.</p>
+        <h2>{title}</h2>
+        <p className="muted">{text}</p>
         <div className="modal-actions">
           <button className="btn press" onClick={cancel}>Huỷ</button>
           <button className={'btn danger hold press' + (holding ? ' holding' : '')} onPointerDown={(e) => { if (e.button === 0) start(); }}

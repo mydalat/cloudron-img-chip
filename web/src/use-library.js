@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { preload, request, subscribe } from './api.js';
-import { applyDeleted, applyRenamed, withLatestName } from './library-events.js';
+import { applyDeleted, applyFolderDeleted, applyRenamed, withLatestName } from './library-events.js';
 
 // Each snapshot belongs to one opened folder. Invalidate in-flight reads when a
 // newer event arrives so old queue positions or finished jobs cannot reappear.
@@ -124,6 +124,10 @@ export function useLibrary(folderId, toast) {
       },
       folder() {
         refreshFolders();
+      },
+      folder_deleted(event) {
+        setData(prev => applyFolderDeleted(prev, event));
+        if (pending) version++;
       },
       status(status) {
         setData(prev => ({ ...prev, status }));

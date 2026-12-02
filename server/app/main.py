@@ -28,7 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import housekeeping
 from .config import MAX_MEGAPIXELS, VERSION, Resources, Settings, job_weight
-from .db import Database, new_id, now
+from .db import Database, FolderMissing, new_id, now
 from .events import Broker
 from .faces import face_for
 from .jobqueue import JobQueue, default_executor
@@ -224,6 +224,17 @@ def create_app(
         state["broker"].publish("folder", view)
         return view
 
+    @app.delete("/api/folders/{folder_id}", status_code=204, dependencies=mutating)
+    async def delete_folder(folder_id: str) -> Response:
+        """Only an empty folder: no image and no unfinished job. Nothing to remove from S3."""
+        result = await run_in_threadpool(state["db"].delete_empty_folder, folder_id)
+        if result == "missing":
+            raise NOT_FOUND
+        if result == "busy":
+            raise ApiError(409, "folder_not_empty", "Thư mục còn ảnh, xoá ảnh trước.")
+        state["broker"].publish("folder_deleted", {"id": folder_id})
+        return Response(status_code=204)
+
     @app.get("/api/folders/{folder_id}/items")
     def list_items(folder_id: str) -> dict[str, Any]:
         folder_or_404(folder_id)
@@ -269,8 +280,13 @@ def create_app(
         res: Resources = state["resources"]
         job = {"id": job_id, "folder_id": folder_id, "name": name, "size": written, "megapixels": round(megapixels, 2),
                "weight": job_weight(megapixels, res.slots), "ext": ext, "created_at": now(), "client_upload_id": client_upload_id}
+        try:
+            view = await state["queue"].submit(job)
+        except FolderMissing:
+            shutil.rmtree(work, ignore_errors=True)
+            raise ApiError(404, "not_found", "Thư mục không còn, có thể vừa bị xoá.") from None
         log.info("job %s queued (%.1f MP)", job_id, megapixels)
-        return await state["queue"].submit(job)
+        return view
 
     def inspect_image(path: Path) -> tuple[str, float]:
         """Trust the bytes, not the browser: Pillow must recognise one of the supported formats."""
