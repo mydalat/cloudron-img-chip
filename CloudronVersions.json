@@ -419,6 +419,59 @@
             "creationDate": "Wed, 02 Dec 2026 00:46:23 GMT",
             "ts": "Wed, 02 Dec 2026 00:46:23 GMT",
             "publishState": "published"
+        },
+        "0.2.11": {
+            "manifest": {
+                "id": "vn.chip.img",
+                "title": "img.chip",
+                "author": "mydalat",
+                "tagline": "Remove AI watermarks and AI metadata from images",
+                "description": "Internal tool that removes visible AI watermarks (MI-GAN inpainting) and AI provenance metadata (C2PA, EXIF/XMP, IPTC)\nfrom images with [remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks). Results are stored in an S3 bucket;\noriginals never leave the app's scratch area and are deleted as soon as a job ends.\n",
+                "changelog": "* Xoá thư mục kèm toàn bộ ảnh bên trong. Ở màn Thư mục, bấm «Chọn», đánh dấu một hay nhiều thư mục (có «Chọn tất cả»), rồi bấm «Xoá» ở thanh dưới đáy. Trong một thư mục có ảnh, nút thùng rác cạnh «Chọn» xoá chính thư mục đó; thư mục trống vẫn có nút «Xoá thư mục». Hộp xác nhận ghi rõ số thư mục và số ảnh sẽ mất («Xoá 3 thư mục và 128 ảnh bên trong. Ảnh bị xoá khỏi kho, không khôi phục được.»), và phải giữ nút để xoá.\n* Trong lúc xoá, các thư mục đó mờ đi với chữ «Đang xoá…», không mở hay chọn được, thanh dưới đáy ghi «Đang xoá N thư mục…»; xong thì app báo kết quả. Thư mục đang có ảnh tải lên hay đang xử lý thì không bị xoá (nút thùng rác trong thư mục cũng ẩn khi đó): app báo «thử lại sau» và giữ nguyên thư mục. Nếu kho ảnh lỗi, không phản hồi hay xoá quá lâu, app dừng gọn trong chưa tới một phút, báo «còn ảnh chưa xoá, bấm xoá lại để tiếp tục», các ảnh chưa xoá vẫn nằm trong thư mục. Ảnh còn chờ gửi vào thư mục vừa bị xoá được huỷ kèm thông báo. Ai đang mở thư mục bị xoá ở tab hay máy khác sẽ được đưa về màn Thư mục kèm thông báo. Ô «Chọn tất cả» hiện trạng thái chọn một phần.\n* iPhone: app nhắm tối thiểu iOS 15.4 và có kiểm tự động để giao diện điện thoại không bị bỏ qua trên Safari cũ. Khi quay lại app sau lúc chuyển sang ứng dụng khác hay khoá máy, hàng chờ và danh sách ảnh tự cập nhật ngay, không đứng ở trạng thái cũ.\n* Trong lúc đang xoá, các thư mục đã chọn được giữ nguyên: không bấm được «Chọn tất cả», ô chọn, «Xong» hay «Xoá» cho tới khi có kết quả, nên không thể lỡ đổi sang thư mục khác.\n* Kỹ thuật: thêm POST /api/folders/delete; Vite build.target/cssTarget safari15.4/ios15.4; test build chặn CSS dạng range, nesting, color-mix, @container, :has, dvh thiếu dự phòng và regex lookbehind trong JS.\n",
+                "postInstallMessage": "The app starts without S3 keys and shows \"S3 not configured\" until they are set:\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN S3_ACCESS_KEY=<access key> S3_SECRET_KEY=<secret key>\n```\n\nNon-secret settings (endpoint, bucket, limits) live in `/app/data/env.sh`. Restart the app after editing it.\n",
+                "icon": "file://logo.png",
+                "version": "0.2.11",
+                "upstreamVersion": "0.78.0",
+                "healthCheckPath": "/api/health",
+                "httpPort": 8000,
+                "addons": {
+                    "localstorage": {
+                        "sqlite": {
+                            "paths": [
+                                "/app/data/db/app.db"
+                            ]
+                        }
+                    },
+                    "proxyAuth": {},
+                    "scheduler": {
+                        "cleanup": {
+                            "schedule": "17 * * * *",
+                            "command": "/app/pkg/cleanup-tmp.sh"
+                        }
+                    }
+                },
+                "memoryLimit": 1610612736,
+                "manifestVersion": 2,
+                "minBoxVersion": "10.0.0",
+                "tags": [
+                    "image",
+                    "ai",
+                    "privacy"
+                ],
+                "packagerName": "mydalat",
+                "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "website": "https://github.com/wiltodelta/remove-ai-watermarks",
+                "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
+                "packageUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "mediaLinks": [
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folder.webp",
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folders.webp"
+                ],
+                "dockerImage": "ghcr.io/mydalat/cloudron-img-chip@sha256:8a739518ec7364ef05e8b4770b7f81172c8c9928e897af6c59310a93fc4fa7ae"
+            },
+            "creationDate": "Wed, 02 Dec 2026 01:23:32 GMT",
+            "ts": "Wed, 02 Dec 2026 01:23:32 GMT",
+            "publishState": "published"
         }
     }
 }
