@@ -7,7 +7,7 @@
   "changelog": "file://CHANGELOG",
   "postInstallMessage": "file://POSTINSTALL.md",
   "icon": "file://logo.png",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "upstreamVersion": "0.78.0",
   "healthCheckPath": "/api/health",
   "httpPort": 8000,
