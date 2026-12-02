@@ -79,8 +79,23 @@ export function subscribe({ connected, poll, ...events }) {
       }, 2000);
     };
   }
+  // Back from the background: Safari suspends a hidden tab (its stream can stay open yet silent) and closes the stream of a
+  // page kept in the back-forward cache. Reconnect a closed stream (connected() then reads everything); otherwise read
+  // once now, which the caller skips while a read is already running.
+  const resume = () => {
+    if (document.visibilityState !== 'visible') return;
+    if (stream.readyState === EventSource.CLOSED) connect();
+    else poll();
+  };
+  document.addEventListener('visibilitychange', resume);
+  window.addEventListener('pageshow', resume);
   connect();
-  return () => { clearInterval(fallback); stream.close(); };
+  return () => {
+    document.removeEventListener('visibilitychange', resume);
+    window.removeEventListener('pageshow', resume);
+    clearInterval(fallback);
+    stream.close();
+  };
 }
 
 // Thumbnails already decoded in this page: a card that mounts with one shows it at once, without the loading frame.
