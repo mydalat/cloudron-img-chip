@@ -1,3 +1,8 @@
+[0.2.9]
+* Sửa giao diện trên iPhone dùng iOS cũ hơn 16.4: các luật dành cho điện thoại trước đây bị trình duyệt bỏ qua, nên lưới thư mục chỉ còn một cột và thanh tab trên cùng lệch chỗ, chen vào logo. Nay lưới thư mục và lưới ảnh hiện hai cột, nút đủ lớn để chạm và thanh trên cùng đúng chỗ như trên iPhone mới. Chiều cao màn hình và menu ba chấm trên thẻ ảnh cũng hiển thị đúng trên các bản iOS này.
+* Màn Thư mục giờ chỉ ghi số thư mục (ví dụ «5 thư mục»), bỏ dòng «ảnh đã gỡ watermark lưu trên S3» cho gọn.
+* Kỹ thuật: build giao diện cho Safari/iOS 15 trở lên (Vite build.target và build.cssTarget), thêm test chặn CSS dạng range và cú pháp chỉ Safari mới hiểu.
+
 [0.2.8]
 * Màn Thư mục giờ chỉ ghi số thư mục (ví dụ «5 thư mục»), bỏ dòng «ảnh đã gỡ watermark lưu trên S3» cho gọn.
 
