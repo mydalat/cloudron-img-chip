@@ -16,7 +16,7 @@ import sqlite3
 import threading
 import unicodedata
 from collections.abc import AsyncIterator, Callable
-from concurrent.futures import Executor
+from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,8 @@ log = logging.getLogger("img.api")
 NAME_MAX = 120
 CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")  # browser-side upload id (a UUID)
 BATCH_MAX = 500  # ids per rename/delete request; the interface sends larger selections in several requests
+FOLDERS_MAX = 100  # folders per bulk delete request
+S3_DELETE_WORKERS = 8  # parallel single-object deletes (each is one short S3 request)
 PING_SECONDS = 15
 FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "HEIF": "heic", "AVIF": "avif"}
 
@@ -60,6 +62,7 @@ class ApiError(Exception):
 
 
 NOT_FOUND = ApiError(404, "not_found", "Không tìm thấy.")
+FOLDER_GONE = ApiError(404, "not_found", "Thư mục không còn, có thể vừa bị xoá.")
 S3_MISSING = ApiError(503, "s3_not_configured", "Chưa cấu hình S3: đặt S3_ENDPOINT, S3_BUCKET trong env.sh và key bằng cloudron env set.")
 
 
@@ -105,6 +108,10 @@ class DeleteIn(BaseModel):
     ids: list[str] = Field(max_length=BATCH_MAX)
 
 
+class FoldersDeleteIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=FOLDERS_MAX)
+
+
 def create_app(
     settings: Settings | None = None,
     resources: Resources | None = None,
@@ -113,6 +120,7 @@ def create_app(
     state: dict[str, Any] = {}
     receiving: collections.Counter[str] = collections.Counter()  # uploads whose body is arriving, per folder
     receiving_lock = threading.Lock()
+    deleting: set[str] = set()  # folders whose images are being removed: no new upload may start in them
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -245,6 +253,73 @@ def create_app(
         state["broker"].publish("folder_deleted", {"id": folder_id})
         return Response(status_code=204)
 
+    @app.post("/api/folders/delete", dependencies=mutating)
+    async def delete_folders(body: FoldersDeleteIn) -> dict[str, Any]:
+        """Folders with every image in them. A folder with an unfinished job or a file arriving is skipped (another
+        person's work is never cancelled); an image S3 refuses stays, with its folder, and the folder is reported failed."""
+        deleted: list[str] = []
+        skipped: list[dict[str, str]] = []
+        failed: list[dict[str, str]] = []
+        gone_items: list[dict[str, Any]] = []  # kept here: an error part-way still announces what was removed
+
+        def remove_images(st: Storage, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            def one(item: dict[str, Any]) -> bool:
+                try:
+                    st.delete(item["s3_key"])
+                    st.delete(item["thumb_key"])
+                    return True
+                except Exception as exc:  # noqa: BLE001 - keep the row so the folder can be deleted again later
+                    log.warning("item %s: delete failed: %s", item["id"], type(exc).__name__)
+                    return False
+
+            with ThreadPoolExecutor(max_workers=S3_DELETE_WORKERS) as pool:
+                return [item for item, ok in zip(items, pool.map(one, items)) if ok]
+
+        def run() -> None:
+            st, db = storage(), state["db"]
+            for folder_id in dict.fromkeys(body.ids):
+                with receiving_lock:
+                    activity = db.folder_activity(folder_id)
+                    if activity == "idle" and receiving[folder_id] > 0:
+                        activity = "in_progress"
+                    if activity == "idle":
+                        deleting.add(folder_id)
+                if activity == "missing":
+                    skipped.append({"id": folder_id, "reason": "not_found"})
+                    continue
+                if activity == "in_progress":
+                    skipped.append({"id": folder_id, "reason": "folder_busy"})
+                    continue
+                try:
+                    items = db.list_items(folder_id)
+                    removed = remove_images(st, items)
+                    for item in removed:
+                        db.delete_item(item["id"])
+                        gone_items.append(item)
+                    if len(removed) < len(items):
+                        failed.append({"id": folder_id, "reason": "s3_error"})
+                        continue
+                    # No job can have started meanwhile (uploads into it are refused), so this is "deleted".
+                    if db.delete_empty_folder(folder_id) == "deleted":
+                        deleted.append(folder_id)
+                    else:
+                        failed.append({"id": folder_id, "reason": "folder_busy"})
+                finally:
+                    with receiving_lock:
+                        deleting.discard(folder_id)
+
+        try:
+            await run_in_threadpool(run)
+        finally:
+            for folder_id, group in by_folder(gone_items).items():
+                state["broker"].publish("items_deleted", {"folder_id": folder_id, "ids": [i["id"] for i in group]})
+            for folder_id in deleted:
+                state["broker"].publish("folder_deleted", {"id": folder_id})
+        if deleted or gone_items:
+            log.info("deleted %d folders and %d images; %d skipped, %d failed", len(deleted), len(gone_items),
+                     len(skipped), len(failed))
+        return {"deleted": deleted, "skipped": skipped, "failed": failed}
+
     @app.get("/api/folders/{folder_id}/items")
     def list_items(folder_id: str) -> dict[str, Any]:
         folder_or_404(folder_id)
@@ -262,6 +337,8 @@ def create_app(
 
     def begin_receiving(folder_id: str) -> None:
         with receiving_lock:
+            if folder_id in deleting:
+                raise FOLDER_GONE
             receiving[folder_id] += 1
         try:
             folder_or_404(folder_id)
@@ -317,7 +394,7 @@ def create_app(
             view = await state["queue"].submit(job)
         except FolderMissing:
             shutil.rmtree(work, ignore_errors=True)
-            raise ApiError(404, "not_found", "Thư mục không còn, có thể vừa bị xoá.") from None
+            raise FOLDER_GONE from None
         log.info("job %s queued (%.1f MP)", job_id, megapixels)
         return view
 

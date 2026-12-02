@@ -94,6 +94,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .btn.active { --button-face: #d9d9d9; border-color: #aaa; }
 .icon-btn::after { content: ""; position: absolute; inset: -4px; }
 .icon-btn { position: relative; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 11px; }
+/* In a toolbar an icon button stands beside .btn: same height and corners */
+.tools .icon-btn { width: 44px; height: 44px; border-radius: 14px; }
 @media (hover: hover) and (pointer: fine) {
   :is(.btn, .icon-btn):not(:disabled):hover { background: var(--button-hover); }
 }
@@ -103,7 +105,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 
 /* Lưới thư mục */
 .folder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 16px; }
-.folder-card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; text-align: left; padding: 10px 10px 14px; border-radius: var(--radius); background: rgba(255,255,255,.7); border: 1px solid var(--line); }
+.folder-card { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 4px; text-align: left; padding: 10px 10px 14px; border-radius: var(--radius); background: rgba(255,255,255,.7); border: 1px solid var(--line); }
 .tile { position: relative; aspect-ratio: 1; border-radius: 18px; background: var(--tile); display: grid; place-items: center; overflow: hidden; margin-bottom: 6px; }
 .tile .face { width: 92%; height: auto; transition: transform var(--dur-fast) var(--ease-out); }
 .count { position: absolute; right: 10px; top: 10px; min-width: 26px; height: 26px; padding: 0 8px; border-radius: 13px; background: #fff; font-size: 13px; font-weight: 600; display: grid; place-items: center; box-shadow: var(--shadow); }
@@ -140,7 +142,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 /* Ảnh trong thư mục */
 .thumb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
 .thumb-card { min-width: 0; position: relative; border-radius: 18px; background: #fff; border: 1px solid var(--line); overflow: hidden; }
-.thumb-card.checked { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(43,108,243,.18); }
+.thumb-card.checked, .folder-card.checked { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(43,108,243,.18); }
+.folder-card .check { z-index: 2; }
 .thumb-hit:focus-visible { outline-offset: -3px; }
 .check input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .thumb-hit { display: block; width: 100%; padding: 0; text-align: left; }
@@ -167,8 +170,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 @media (hover: hover) and (pointer: fine) { .thumb-card:hover .check { opacity: 1; } }
 .check input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 .check span { position: absolute; inset: 0; border-radius: 9px; background: rgba(255,255,255,.95); border: 1.5px solid rgba(17,24,39,.25); pointer-events: none; }
-.check input:checked + span { background: var(--accent); border-color: var(--accent); }
-.check input:checked + span::after { content: ""; position: absolute; left: 8px; top: 4px; width: 6px; height: 11px; border: solid #fff; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
+.check input:checked + span, .check.ticked span { background: var(--accent); border-color: var(--accent); }
+.check input:checked + span::after, .check.ticked span::after { content: ""; position: absolute; left: 8px; top: 4px; width: 6px; height: 11px; border: solid #fff; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
 .menu-wrap { position: relative; }
 .menu { position: absolute; right: 0; top: 40px; z-index: 6; min-width: 150px; padding: 6px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px rgba(16,24,40,.14); transform-origin: top right; animation: menu 160ms var(--ease-out); }
 @keyframes menu { from { opacity: 0; transform: scale(0.96) translateY(-4px); } }
@@ -324,6 +327,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   /* Màn cảm ứng: nút cao 48 px; tab cụm nhỏ 46 px để viền ngoài cụm cũng 48 px */
   .btn { height: 48px; }
   .seg.small .seg-btn { height: 46px; }
+  .tools .icon-btn { width: 48px; height: 48px; }
   .check { width: 44px; height: 44px; left: 2px; top: 2px; }
   .check span { inset: 9px; }
   .thumb-list .check { margin-top: -22px; left: 0; }

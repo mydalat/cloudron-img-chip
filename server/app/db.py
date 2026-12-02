@@ -171,6 +171,17 @@ class Database:
             conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
             return "deleted"
 
+    def folder_activity(self, folder_id: str) -> str:
+        """'missing', 'in_progress' (an unfinished job points at it) or 'idle'."""
+        with self.connect() as conn:
+            if conn.execute("SELECT 1 FROM folders WHERE id = ?", (folder_id,)).fetchone() is None:
+                return "missing"
+            active = conn.execute(
+                f"SELECT 1 FROM jobs WHERE folder_id = ? AND status IN ({','.join('?' * len(ACTIVE))}) LIMIT 1",
+                (folder_id, *ACTIVE),
+            ).fetchone()
+        return "in_progress" if active else "idle"
+
     def used_faces(self) -> list[str]:
         with self.connect() as conn:
             return [r[0] for r in conn.execute("SELECT face FROM folders")]
