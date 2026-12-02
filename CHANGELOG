@@ -1,10 +1,11 @@
 [0.2.7]
-* Xoá được thư mục trống: mở thư mục không còn ảnh nào, bấm «Xoá thư mục» rồi giữ nút để xoá. Thư mục còn ảnh thì nút không hiện; nếu có người đang tải ảnh vào hay ảnh đang được xử lý, app báo thử lại sau thay vì xoá. Ai đang mở thư mục đó ở tab hay máy khác sẽ được đưa về màn Thư mục kèm thông báo.
-* Mở cùng một thư mục ở hai tab hay hai máy: ảnh đổi tên hoặc xoá ở tab này hiện ngay ở tab kia, không cần tải lại trang; thư mục mới tạo cũng hiện ngay. Nếu đang xem lớn đúng ảnh vừa bị xoá ở nơi khác, ảnh tự đóng kèm thông báo «Ảnh này vừa bị xoá ở nơi khác», và ảnh đó tự bỏ khỏi các ảnh đang chọn. Nếu một lượt xoá hay đổi tên nhiều ảnh bị lỗi giữa chừng, các ảnh đã xử lý xong vẫn hiện đúng ở tab khác.
+* Xoá được thư mục trống: mở thư mục không còn ảnh nào, bấm «Xoá thư mục» rồi giữ nút để xoá. Thư mục còn ảnh thì nút không hiện. Nếu có người đang tải ảnh vào thư mục hay ảnh đang được xử lý, app báo «Thư mục đang có ảnh tải lên hoặc đang xử lý, thử lại sau.» thay vì xoá. Ai đang mở thư mục đó ở tab hay máy khác sẽ được đưa về màn Thư mục kèm thông báo «Thư mục này vừa bị xoá ở nơi khác».
+* Mở cùng một thư mục ở hai tab hay hai máy: thư mục mới tạo, ảnh đổi tên và ảnh bị xoá ở bên này hiện ngay ở bên kia, không cần tải lại trang. Nếu đang xem lớn đúng ảnh vừa bị xoá ở nơi khác, ảnh tự đóng kèm thông báo «Ảnh này vừa bị xoá ở nơi khác», và ảnh đó tự bỏ khỏi các ảnh đang chọn. Khi xoá hay đổi tên nhiều ảnh mà bị lỗi giữa chừng, những ảnh đã xong vẫn hiện đúng ở mọi tab.
 * Trên điện thoại và máy tính bảng cảm ứng, mọi nút cao 48 px cho dễ chạm.
-* Trong thư mục, cụm nút chuyển lưới/danh sách và nút «Chọn» bên cạnh giờ cao bằng nhau (44 px trên máy tính dùng chuột, 48 px trên điện thoại và máy tính bảng cảm ứng), nên hai mép trên dưới thẳng hàng; mỗi nút vẫn đủ lớn để chạm bằng ngón tay.
-* Trên khổ màn hình cỡ máy tính bảng (khoảng 721–900 px), thanh chọn nhiều ảnh không còn đẩy dòng «… ảnh đã chọn» xuống hai dòng: thanh giữ một hàng, cao như trên máy tính, các nút vẫn hiện chữ.
+* Trong thư mục, cụm nút chuyển lưới/danh sách và nút bên cạnh («Chọn» hoặc «Xoá thư mục») giờ cao bằng nhau: 44 px trên máy tính dùng chuột, 48 px trên điện thoại và máy tính bảng cảm ứng. Hai mép trên dưới thẳng hàng, mỗi nút vẫn đủ lớn để chạm.
+* Trên màn cỡ máy tính bảng, thanh chọn nhiều ảnh luôn giữ một hàng: dòng «… ảnh đã chọn» không còn xuống dòng làm thanh cao lên, các nút vẫn hiện chữ.
 * Trên điện thoại, khoảng cách giữa các thẻ ảnh nới từ 10 lên 12 px cho đều với lề hai bên.
+* Kỹ thuật: thêm sự kiện SSE folder, folder_deleted, items_renamed, items_deleted và lệnh DELETE /api/folders/{id} (409 folder_not_empty / folder_busy); upload vào thư mục vừa bị xoá trả 404 rõ ràng; thêm test pytest và node:test cho các phần trên.
 
 [0.2.6]
 * Unsent images: only the upload ids that were asked are judged by the server's answer; an earlier "maybe" is no longer declared unsent by a later partial answer, failed checks are asked again, and at most 100 ids go in one request.
