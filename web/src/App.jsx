@@ -151,6 +151,8 @@ export default function App() {
   // An open folder that disappears from the list (deleted here, in another tab or by another person) closes. Only a
   // deletion made elsewhere is announced: this tab's own one has its own notice.
   const deletingFolders = useRef(new Set());
+  // Folders this tab is deleting, shown as such until the answer comes (cards dimmed, not openable nor selectable).
+  const [deletingIds, setDeletingIds] = useState(() => new Set());
   useEffect(() => {
     if (booting || !openId || folders.some(f => f.id === openId)) return;
     setOpenId(null);
@@ -161,6 +163,7 @@ export default function App() {
   async function deleteFolders(ids) {
     const names = new Map(folders.map(f => [f.id, f.name]));
     for (const id of ids) deletingFolders.current.add(id);
+    setDeletingIds(prev => new Set([...prev, ...ids]));
     const result = { deleted: [], skipped: [], failed: [] };
     try {
       for (let i = 0; i < ids.length; i += FOLDERS_PER_REQUEST) {
@@ -173,8 +176,25 @@ export default function App() {
     } catch (error) { report(error); }
     await refresh();
     for (const id of ids) deletingFolders.current.delete(id);
+    setDeletingIds(prev => new Set([...prev].filter(id => !ids.includes(id))));
     return result;
   }
+
+  // A folder gone from the list: the files still waiting in this tab for it are not sent, and its cards leave the queue.
+  const knownFolders = useRef(null);
+  useEffect(() => {
+    if (booting || status?.s3_configured === false) return;
+    const now = new Set(folders.map(f => f.id));
+    const gone = knownFolders.current ? [...knownFolders.current].filter(id => !now.has(id)) : [];
+    knownFolders.current = now;
+    if (!gone.length) return;
+    const lost = new Set(gone);
+    const before = waiting.current.length;
+    waiting.current = waiting.current.filter(task => !lost.has(task.folderId));
+    const dropped = before - waiting.current.length;
+    setLocalJobs(js => js.filter(j => !lost.has(j.folder_id) || j.status === 'uploading'));
+    if (dropped) toast(`${dropped} ảnh chưa gửi vì thư mục đã bị xoá`, 'dizzy');
+  }, [booting, folders, status?.s3_configured, toast]);
 
   const forgetLocal = id => setLocalJobs(js => js.filter(j => j.id !== id));
   async function clearError(job) {
@@ -214,7 +234,7 @@ export default function App() {
       const clientId = newUploadId(); // sent with the file: the server keeps it on the job, so this upload can be found again
       setLocalJobs(js => [...js, { id, local: true, client_upload_id: clientId, folder_id: folderId, name: file.name,
         size: file.size, status: 'queued', progress: 0, created_at: created }]);
-      waiting.current.push(() => (patch({ status: 'uploading', started_at: new Date().toISOString() }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024, clientId)).then(async job => {
+      const task = () => (patch({ status: 'uploading', started_at: new Date().toISOString() }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024, clientId)).then(async job => {
         placed.current.set(job.id, created);
         returned.current.add(job.id);
         changeNotes(prev => tidyList(forget(prev, folderId, file.name)));
@@ -225,7 +245,9 @@ export default function App() {
       }).catch(error => {
         patch({ status: 'error', error: error.message });
         report(error);
-      }));
+      });
+      task.folderId = folderId;
+      waiting.current.push(task);
     }
     pump();
   }
@@ -309,10 +331,10 @@ export default function App() {
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
               loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
               onBack={() => setOpenId(null)} onUpload={files => enqueue(openId, files)} refresh={refresh} toast={toast}
-              onDeleteFolder={() => deleteFolders([openFolder.id])} />
+              onDeleteFolder={() => deleteFolders([openFolder.id])} folderDeleting={deletingIds.has(openFolder.id)} />
           ) : (
             <FoldersView booting={booting} folders={folders} jobs={jobs} onOpen={setOpenId} onCreate={createFolder} usedFaces={folders.map((f) => f.face)}
-              onDelete={deleteFolders} />
+              onDelete={deleteFolders} deleting={deletingIds} />
           )}
           </div>
         </main>
@@ -374,7 +396,17 @@ function Segmented({ value, onChange, options, label, small }) {
   );
 }
 
-function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDelete }) {
+// "Select all" with its third state: some, not all, chosen.
+function CheckAll({ total, chosen, onChange }) {
+  const box = useRef(null);
+  useEffect(() => { if (box.current) box.current.indeterminate = chosen > 0 && chosen < total; }, [chosen, total]);
+  return (
+    <label className="check-all"><input ref={box} type="checkbox" checked={chosen === total && chosen > 0}
+      onChange={(e) => onChange(e.target.checked)} /> Chọn tất cả</label>
+  );
+}
+
+function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDelete, deleting }) {
   const [creating, setCreating] = useState(false);
   // Choosing folders to delete: the same pattern as choosing images (ticks on cards, select all, the bar at the bottom).
   const [selecting, setSelecting] = useState(false);
@@ -388,6 +420,11 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
     setSel(s => ([...s].every(id => ids.has(id)) ? s : new Set([...s].filter(id => ids.has(id)))));
   }, [folders]);
   const chosen = folders.filter(f => sel.has(f.id));
+  const selectable = folders.filter(f => !deleting.has(f.id));
+  const working = chosen.some(f => deleting.has(f.id));
+  // Everything chosen was deleted elsewhere while the dialog was open: nothing left to confirm.
+  useEffect(() => { if (confirm && !chosen.length) setConfirm(false); }, [confirm, chosen.length]);
+  const barShown = selecting && sel.size > 0;
   return (
     <section>
       <div className="section-head">
@@ -397,7 +434,7 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
         </div>
         <div className="tools">
           {folders.length > 0 && (
-            <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => (selecting ? exitSelect() : setSelecting(true))}>{selecting ? 'Xong' : 'Chọn'}</button>
+            <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => (selecting ? exitSelect() : setSelecting(true))} disabled={working}>{selecting ? 'Xong' : 'Chọn'}</button>
           )}
           <button className="btn primary press" onClick={() => setCreating(true)} disabled={booting || selecting}>
             <PlusIcon /> Thư mục mới
@@ -406,9 +443,8 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
       </div>
       {selecting && (
         <div className="select-row">
-          <label className="check-all"><input type="checkbox" checked={sel.size === folders.length && sel.size > 0}
-            onChange={(e) => setSel(e.target.checked ? new Set(folders.map((f) => f.id)) : new Set())} /> Chọn tất cả</label>
-          <span className="muted">{sel.size} / {folders.length} thư mục</span>
+          <CheckAll total={selectable.length} chosen={sel.size} onChange={(all) => setSel(all ? new Set(selectable.map((f) => f.id)) : new Set())} />
+          <span className="muted">{sel.size} / {selectable.length} thư mục</span>
         </div>
       )}
       <div className="folder-grid">
@@ -416,17 +452,18 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
         {booting
           ? Array.from({ length: 3 }, (_, i) => <div key={i} className="folder-card skel" style={{ '--i': i }}><div className="skel-tile shimmer" /><div className="skel-line shimmer" /><div className="skel-line short shimmer" /></div>)
           : folders.map((f, i) => {
-              const busy = jobs.some((j) => j.folder_id === f.id && ['queued', 'uploading', 'processing'].includes(j.status));
+              const removing = deleting.has(f.id);
+              const busy = removing || jobs.some((j) => j.folder_id === f.id && ['queued', 'uploading', 'processing'].includes(j.status));
               return (
-                <button key={f.id} className={'folder-card press enter' + (sel.has(f.id) ? ' checked' : '')} style={{ '--i': Math.min(i, 8) }}
-                  onClick={() => (selecting ? toggle(f.id) : onOpen(f.id))} aria-pressed={selecting ? sel.has(f.id) : undefined}>
+                <button key={f.id} className={'folder-card press enter' + (sel.has(f.id) ? ' checked' : '') + (removing ? ' deleting' : '')} style={{ '--i': Math.min(i, 8) }}
+                  onClick={() => (selecting ? toggle(f.id) : onOpen(f.id))} aria-pressed={selecting ? sel.has(f.id) : undefined} disabled={removing}>
                   {selecting && <span className={'check on' + (sel.has(f.id) ? ' ticked' : '')} aria-hidden="true"><span /></span>}
                   <div className="tile">
                     <img key={busy ? 'busy' : 'idle'} className={'face swap' + (busy ? ' working' : '')} src={art(busy ? 'w-focus' : 'f-' + f.face)} alt="" width="180" height="180" />
                     {f.item_count > 0 && <span className="count">{f.item_count}</span>}
                   </div>
                   <span className="fname">{f.name}</span>
-                  <span className="fmeta">{busy ? 'Đang xử lý ảnh…' : f.item_count ? `${f.item_count} ảnh · ${ago(f.latest_at)}` : 'Chưa có ảnh'}</span>
+                  <span className="fmeta">{removing ? 'Đang xoá…' : busy ? 'Đang xử lý ảnh…' : f.item_count ? `${f.item_count} ảnh · ${ago(f.latest_at)}` : 'Chưa có ảnh'}</span>
                 </button>
               );
             })}
@@ -434,14 +471,16 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
           <Empty face="sleepy" title="Chưa có thư mục nào" text="Tạo thư mục đầu tiên để bắt đầu tải ảnh lên." />
         )}
       </div>
-      {toBody(<div className={'bulk-bar' + (selecting && sel.size ? ' show' : '')} aria-hidden={!(selecting && sel.size)} inert={!(selecting && sel.size)}>
-        <span><b>{sel.size}</b> thư mục đã chọn</span>
+      {toBody(<div className={'bulk-bar' + (barShown ? ' show' : '')} aria-hidden={!barShown} inert={!barShown} aria-busy={working}
+        onFocus={(e) => { if (!barShown) e.target.blur(); }}>
+        <span>{working ? <>Đang xoá <b>{sel.size}</b> thư mục…</> : <><b>{sel.size}</b> thư mục đã chọn</>}</span>
         <div className="bulk-actions">
-          <button className="btn danger press" aria-label="Xoá" onClick={() => setConfirm(true)}><TrashIcon /> <span className="hide-sm">Xoá</span></button>
+          <button className="btn danger press" aria-label={working ? 'Đang xoá' : 'Xoá'} onClick={() => setConfirm(true)} disabled={working}
+            tabIndex={barShown ? undefined : -1}><TrashIcon /> <span className="hide-sm">{working ? 'Đang xoá…' : 'Xoá'}</span></button>
         </div>
       </div>)}
-      {confirm && toBody(<DeleteModal label="Xoá thư mục" {...confirmText(chosen)} onCancel={() => setConfirm(false)}
-        onConfirm={() => { setConfirm(false); const ids = chosen.map(f => f.id); exitSelect(); onDelete(ids); }} />)}
+      {confirm && chosen.length > 0 && toBody(<DeleteModal label="Xoá thư mục" {...confirmText(chosen)} onCancel={() => setConfirm(false)}
+        onConfirm={async () => { setConfirm(false); if (!chosen.length) return; await onDelete(chosen.map(f => f.id)); exitSelect(); }} />)}
     </section>
   );
 }
@@ -459,7 +498,7 @@ function NewFolderCard({ onDone, used }) {
   );
 }
 
-function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder }) {
+function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder, folderDeleting }) {
   const [view, setView] = useState(() => localStorage.getItem('view') || 'grid');
   const [selecting, setSelecting] = useState(false);
   const [sel, setSel] = useState(() => new Set());
@@ -534,6 +573,15 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
   }
 
   const pending = jobs.filter((j) => j.status !== 'error');
+  // The number of images comes from the server when the dialog opens (some may not be shown yet).
+  async function askDeleteFolder() {
+    let count = folder.items.length;
+    try {
+      const { folders } = await request('folders');
+      count = folders.find(f => f.id === folder.id)?.item_count ?? count;
+    } catch { /* the shown count is close enough */ }
+    setModal({ type: 'delete-folder', count });
+  }
   return (
     <section className="folder-view" onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={(e) => e.currentTarget === e.target && setDrag(false)}
       onDrop={(e) => { e.preventDefault(); setDrag(false); onUpload(e.dataTransfer.files); }}>
@@ -553,9 +601,9 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
             <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => (selecting ? exitSelect() : setSelecting(true))}>{selecting ? 'Xong' : 'Chọn'}</button>
           )}
           {!loading && (!folder.items.length && !jobs.length ? (
-            <button className="btn danger press" onClick={() => setModal({ type: 'delete-folder' })}><TrashIcon /> Xoá thư mục</button>
-          ) : (
-            <button className="icon-btn danger press" aria-label="Xoá thư mục" onClick={() => setModal({ type: 'delete-folder' })}><TrashIcon /></button>
+            <button className="btn danger press" onClick={askDeleteFolder} disabled={folderDeleting}><TrashIcon /> {folderDeleting ? 'Đang xoá…' : 'Xoá thư mục'}</button>
+          ) : !pending.length && (
+            <button className="icon-btn danger press" aria-label={folderDeleting ? 'Đang xoá thư mục' : 'Xoá thư mục'} onClick={askDeleteFolder} disabled={folderDeleting}><TrashIcon /></button>
           ))}
           <button className="btn primary press upload-inline" aria-label="Tải ảnh lên" onClick={() => input.current.click()}><UploadIcon /> <span className="hide-sm">Tải ảnh lên</span></button>
           <input ref={input} type="file" accept="image/*" multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
@@ -564,8 +612,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
 
       {selecting && (
         <div className="select-row">
-          <label className="check-all"><input type="checkbox" checked={sel.size === folder.items.length && sel.size > 0}
-            onChange={(e) => setSel(e.target.checked ? new Set(folder.items.map((i) => i.id)) : new Set())} /> Chọn tất cả</label>
+          <CheckAll total={folder.items.length} chosen={sel.size} onChange={(all) => setSel(all ? new Set(folder.items.map((i) => i.id)) : new Set())} />
           <span className="muted">{sel.size} / {folder.items.length} ảnh</span>
         </div>
       )}
@@ -596,7 +643,8 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
           <UploadIcon /> Tải ảnh lên
         </button>
       )}
-      {toBody(<div className={'bulk-bar' + (selecting && sel.size ? ' show' : '')} aria-hidden={!(selecting && sel.size)} inert={!(selecting && sel.size)}>
+      {toBody(<div className={'bulk-bar' + (selecting && sel.size ? ' show' : '')} aria-hidden={!(selecting && sel.size)} inert={!(selecting && sel.size)}
+        onFocus={(e) => { if (!(selecting && sel.size)) e.target.blur(); }}>
         <span><b>{sel.size}</b> ảnh đã chọn</span>
         <div className="bulk-actions">
           <button className="btn press" aria-label="Tải về" onClick={() => download(selected)}><DownloadIcon /> <span className="hide-sm">Tải về</span></button>
@@ -609,7 +657,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
       {preview && toBody(<Preview item={preview} onClose={() => setPreview(null)} onDownload={() => download([preview])}
         onRename={() => setModal({ type: 'rename', items: [preview] })} onDelete={() => setModal({ type: 'delete', items: [preview] })} />)}
       {modal?.type === 'delete' && toBody(<DeleteModal items={modal.items} onCancel={() => setModal(null)} onConfirm={() => remove(modal.items.map((i) => i.id))} />)}
-      {modal?.type === 'delete-folder' && toBody(<DeleteModal label="Xoá thư mục" {...confirmText([{ ...folder, item_count: folder.items.length }])}
+      {modal?.type === 'delete-folder' && toBody(<DeleteModal label="Xoá thư mục" {...confirmText([{ ...folder, item_count: modal.count }])}
         onCancel={() => setModal(null)} onConfirm={() => { setModal(null); onDeleteFolder(); }} />)}
       {modal?.type === 'rename' && toBody(<RenameModal items={modal.items} onCancel={() => setModal(null)} onSave={rename} />)}
     </section>

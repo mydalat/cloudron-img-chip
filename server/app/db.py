@@ -214,6 +214,12 @@ class Database:
         with self.tx() as conn:
             conn.execute("UPDATE items SET name = ? WHERE id = ?", (name, item_id))
 
+    def delete_items(self, item_ids: list[str]) -> None:
+        if not item_ids:
+            return
+        with self.tx() as conn:
+            conn.execute(f"DELETE FROM items WHERE id IN ({','.join('?' * len(item_ids))})", item_ids)
+
     def delete_item(self, item_id: str) -> None:
         with self.tx() as conn:
             conn.execute("DELETE FROM items WHERE id = ?", (item_id,))

@@ -45,9 +45,9 @@ nội bộ nào được vào repo, image, CI hay log.
   tắt; tắt máy chủ luôn giới hạn 3 giây).
 - Một stack dev mỗi checkout và mỗi người dùng. Cần thử song song thì dùng bản chép hoặc worktree riêng với cổng riêng, và tắt sạch sau đó
   (`ss -ltnp 'sport = :<cổng>'` để tìm tiến trình).
-- Test: `flock -n /tmp/img-chip-pytest.lock timeout 600 .venv/bin/python -m pytest -q tests` (không chạy chồng nhiều lượt); `cd web &&
+- Test: `flock -n /tmp/imgchip-pytest.lock timeout 600 .venv/bin/python -m pytest -q tests` (không chạy chồng nhiều lượt); `cd web &&
   npm test && npm run build`.
-- Đích trình duyệt: **iOS 15.4+** (Safari 15.4+; iPhone cũ nhất đang dùng chạy iOS 15.5). `<dialog>`/`showModal`, `dvh`, `:has`, Web Locks
+- Đích trình duyệt: **iOS 15.4+** (thuộc tính `inert` chỉ có từ 15.5: thanh chọn nhiều ẩn còn đặt `aria-hidden` và bỏ focus khi bị Tab vào) (Safari 15.4+; iPhone cũ nhất đang dùng chạy iOS 15.5). `<dialog>`/`showModal`, `dvh`, `:has`, Web Locks
   đều có từ 15.4, nên không polyfill. `web/vite.config.js` đặt `build.target` và `build.cssTarget` cho Safari/iOS 15.4, Chrome/Edge/Firefox 100. Không bỏ hai dòng này: đích mặc định của Vite 8 là Safari 16.4, khi đó bộ nén CSS viết lại
   `(max-width: …)` thành dạng range `(width <= …)` mà Safari cũ bỏ qua. `web/src/build-css.test.js` (trong `npm test`) build thử và hỏng
   nếu CSS có media/container query dạng range, `@container`, nesting chưa hạ, `color-mix()`, `:has()`, hoặc `dvh`/`svh`/`lvh` không có giá trị

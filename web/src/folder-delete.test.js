@@ -25,3 +25,11 @@ test('the result says what was deleted, what was busy and what failed', () => {
   });
   assert.equal(resultText({ deleted: [], skipped: [{ id: 'f4', reason: 'not_found' }], failed: [] }, name).text, 'Thư mục đã được xoá trước đó');
 });
+
+test('each reason gets its own words; only images S3 refused say "not all images deleted"', () => {
+  const r = resultText({ deleted: [], skipped: [{ id: 'a', reason: 'folder_deleting' }],
+    failed: [{ id: 'b', reason: 's3_unavailable' }, { id: 'c', reason: 'timeout' }] }, () => '');
+  assert.equal(r.text, '1 thư mục đang được xoá ở nơi khác; 1 thư mục chưa xoá được vì kho ảnh không phản hồi, thử lại sau; 1 thư mục còn ảnh chưa xoá, bấm xoá lại để tiếp tục');
+  assert.equal(r.face, 'dizzy');
+  assert.equal(resultText({ deleted: [], skipped: [{ id: 'a', reason: 'folder_deleting' }], failed: [] }, () => '').face, 'wink');
+});

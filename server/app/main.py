@@ -14,6 +14,7 @@ import re
 import shutil
 import sqlite3
 import threading
+import time
 import unicodedata
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Executor, ThreadPoolExecutor
@@ -45,6 +46,9 @@ CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")  # browser-side upload id (a UUID)
 BATCH_MAX = 500  # ids per rename/delete request; the interface sends larger selections in several requests
 FOLDERS_MAX = 100  # folders per bulk delete request
 S3_DELETE_WORKERS = 8  # parallel single-object deletes (each is one short S3 request)
+S3_ERRORS_IN_A_ROW = 3  # this many failed image deletes in a row: the store is taken as unreachable
+DELETE_CHUNK = 50  # images per chunk; a chunk's rows are removed in one transaction once its objects are gone
+DELETE_BUDGET_S = 45.0  # a bulk delete answers within this, before the proxy cuts the request
 PING_SECONDS = 15
 FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "HEIF": "heic", "AVIF": "avif"}
 
@@ -241,6 +245,8 @@ def create_app(
         """Only an empty folder: no image and no unfinished job. Nothing to remove from S3."""
         def delete() -> str:
             with receiving_lock:
+                if folder_id in deleting:
+                    return "deleting"
                 return state["db"].delete_empty_folder(folder_id, receiving=receiving[folder_id] > 0)
 
         result = await run_in_threadpool(delete)
@@ -250,60 +256,97 @@ def create_app(
             raise ApiError(409, "folder_not_empty", "Thư mục còn ảnh, xoá ảnh trước.")
         if result == "in_progress":
             raise ApiError(409, "folder_busy", "Thư mục đang có ảnh tải lên hoặc đang xử lý, thử lại sau.")
+        if result == "deleting":
+            raise ApiError(409, "folder_deleting", "Thư mục đang được xoá.")
         state["broker"].publish("folder_deleted", {"id": folder_id})
         return Response(status_code=204)
 
     @app.post("/api/folders/delete", dependencies=mutating)
     async def delete_folders(body: FoldersDeleteIn) -> dict[str, Any]:
-        """Folders with every image in them. A folder with an unfinished job or a file arriving is skipped (another
-        person's work is never cancelled); an image S3 refuses stays, with its folder, and the folder is reported failed."""
+        """Folders with every image in them.
+
+        Skipped, never cancelled: a folder with an unfinished job or a file arriving (folder_busy), one another request
+        is deleting (folder_deleting), an unknown id (not_found). Failed, with what is left kept for another try: S3
+        refusing images (s3_error), S3 unreachable (s3_unavailable: 3 errors in a row stop the folder and the request),
+        or the time budget spent (timeout), so the answer always comes before the proxy gives up."""
         deleted: list[str] = []
         skipped: list[dict[str, str]] = []
         failed: list[dict[str, str]] = []
         gone_items: list[dict[str, Any]] = []  # kept here: an error part-way still announces what was removed
+        deadline = time.monotonic() + DELETE_BUDGET_S
 
-        def remove_images(st: Storage, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def remove_images(st: Storage, db: Database, items: list[dict[str, Any]]) -> tuple[str, int, str]:
+            """Delete images in chunks; each chunk's rows go in one transaction once its objects are gone.
+            Returns (outcome, errors, first error name); outcome is ok, s3_error, s3_unavailable or timeout."""
+            guard = threading.Lock()
+            errors = {"n": 0, "row": 0, "first": ""}
+            stop = threading.Event()
+
             def one(item: dict[str, Any]) -> bool:
-                try:
-                    st.delete(item["s3_key"])
-                    st.delete(item["thumb_key"])
-                    return True
-                except Exception as exc:  # noqa: BLE001 - keep the row so the folder can be deleted again later
-                    log.warning("item %s: delete failed: %s", item["id"], type(exc).__name__)
+                if stop.is_set() or time.monotonic() > deadline:
                     return False
+                try:
+                    st.delete_quick(item["s3_key"])
+                    st.delete_quick(item["thumb_key"])
+                except Exception as exc:  # noqa: BLE001 - the row stays so the folder can be deleted again later
+                    with guard:
+                        errors["n"] += 1
+                        errors["row"] += 1
+                        errors["first"] = errors["first"] or type(exc).__name__
+                        if errors["row"] >= S3_ERRORS_IN_A_ROW:
+                            stop.set()
+                    return False
+                with guard:
+                    errors["row"] = 0
+                return True
 
             with ThreadPoolExecutor(max_workers=S3_DELETE_WORKERS) as pool:
-                return [item for item, ok in zip(items, pool.map(one, items)) if ok]
+                for start in range(0, len(items), DELETE_CHUNK):
+                    chunk = items[start:start + DELETE_CHUNK]
+                    done = [item for item, ok in zip(chunk, pool.map(one, chunk)) if ok]
+                    db.delete_items([i["id"] for i in done])
+                    gone_items.extend(done)
+                    if stop.is_set():
+                        return "s3_unavailable", errors["n"], errors["first"]
+                    if time.monotonic() > deadline:
+                        return "timeout", errors["n"], errors["first"]
+            return ("s3_error" if errors["n"] else "ok"), errors["n"], errors["first"]
 
         def run() -> None:
             st, db = storage(), state["db"]
-            for folder_id in dict.fromkeys(body.ids):
+            ids = list(dict.fromkeys(body.ids))
+            for n, folder_id in enumerate(ids):
+                if time.monotonic() > deadline:
+                    failed.extend({"id": rest, "reason": "timeout"} for rest in ids[n:])
+                    return
                 with receiving_lock:
                     activity = db.folder_activity(folder_id)
-                    if activity == "idle" and receiving[folder_id] > 0:
+                    if activity != "missing" and folder_id in deleting:
+                        activity = "deleting"
+                    elif activity == "idle" and receiving[folder_id] > 0:
                         activity = "in_progress"
                     if activity == "idle":
-                        deleting.add(folder_id)
-                if activity == "missing":
-                    skipped.append({"id": folder_id, "reason": "not_found"})
-                    continue
-                if activity == "in_progress":
-                    skipped.append({"id": folder_id, "reason": "folder_busy"})
+                        deleting.add(folder_id)  # this request's mark: only this request removes it
+                if activity != "idle":
+                    reason = {"missing": "not_found", "deleting": "folder_deleting", "in_progress": "folder_busy"}[activity]
+                    skipped.append({"id": folder_id, "reason": reason})
                     continue
                 try:
-                    items = db.list_items(folder_id)
-                    removed = remove_images(st, items)
-                    for item in removed:
-                        db.delete_item(item["id"])
-                        gone_items.append(item)
-                    if len(removed) < len(items):
-                        failed.append({"id": folder_id, "reason": "s3_error"})
+                    outcome, errors, first = remove_images(st, db, db.list_items(folder_id))
+                    if errors:
+                        log.warning("folder %s: %d image deletes failed (%s), outcome %s", folder_id, errors, first, outcome)
+                    if outcome != "ok":
+                        failed.append({"id": folder_id, "reason": outcome})
+                        if outcome == "s3_unavailable":  # the store is down: do not try the next folders
+                            failed.extend({"id": rest, "reason": "s3_unavailable"} for rest in ids[n + 1:])
+                            return
                         continue
-                    # No job can have started meanwhile (uploads into it are refused), so this is "deleted".
-                    if db.delete_empty_folder(folder_id) == "deleted":
+                    # Marked and idle: no job could start meanwhile, nor another delete, so this is "deleted".
+                    result = db.delete_empty_folder(folder_id)
+                    if result == "deleted":
                         deleted.append(folder_id)
                     else:
-                        failed.append({"id": folder_id, "reason": "folder_busy"})
+                        skipped.append({"id": folder_id, "reason": "not_found" if result == "missing" else "folder_busy"})
                 finally:
                     with receiving_lock:
                         deleting.discard(folder_id)
@@ -315,8 +358,8 @@ def create_app(
                 state["broker"].publish("items_deleted", {"folder_id": folder_id, "ids": [i["id"] for i in group]})
             for folder_id in deleted:
                 state["broker"].publish("folder_deleted", {"id": folder_id})
-        if deleted or gone_items:
-            log.info("deleted %d folders and %d images; %d skipped, %d failed", len(deleted), len(gone_items),
+        if deleted or gone_items or failed:
+            log.info("bulk delete: %d folders and %d images deleted, %d skipped, %d failed", len(deleted), len(gone_items),
                      len(skipped), len(failed))
         return {"deleted": deleted, "skipped": skipped, "failed": failed}
 

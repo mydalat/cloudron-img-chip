@@ -46,6 +46,24 @@ class Storage:
                 read_timeout=60,
             ),
         )
+        # Deleting folders goes through its own client that gives up quickly: an unreachable store must stop a bulk
+        # delete within seconds (see delete_quick), not hold the request until the proxy cuts it.
+        self.delete_client = boto3.client(
+            "s3",
+            endpoint_url=settings.s3_endpoint,
+            region_name=settings.s3_region or None,
+            aws_access_key_id=settings.s3_access_key,
+            aws_secret_access_key=settings.s3_secret_key,
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+                retries={"max_attempts": 2, "mode": "standard"},
+                connect_timeout=5,
+                read_timeout=15,
+            ),
+        )
 
     def image_key(self, folder_id: str, item_id: str, ext: str) -> str:
         return f"{self.prefix}{folder_id}/{item_id}.{ext}"
@@ -75,6 +93,10 @@ class Storage:
     def delete(self, key: str) -> None:
         """Delete the "null" version: with versioning suspended this removes the object without leaving a delete marker."""
         self.client.delete_object(Bucket=self.bucket, Key=key, VersionId="null")
+
+    def delete_quick(self, key: str) -> None:
+        """delete() with short timeouts and one retry, for bulk deletes."""
+        self.delete_client.delete_object(Bucket=self.bucket, Key=key, VersionId="null")
 
     def presign(self, key: str, download_name: str | None = None) -> str:
         params = {"Bucket": self.bucket, "Key": key}

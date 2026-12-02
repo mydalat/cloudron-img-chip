@@ -144,6 +144,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .thumb-card { min-width: 0; position: relative; border-radius: 18px; background: #fff; border: 1px solid var(--line); overflow: hidden; }
 .thumb-card.checked, .folder-card.checked { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(43,108,243,.18); }
 .folder-card .check { z-index: 2; }
+.folder-card.deleting { opacity: .55; cursor: default; transition: opacity 160ms ease; }
 .thumb-hit:focus-visible { outline-offset: -3px; }
 .check input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .thumb-hit { display: block; width: 100%; padding: 0; text-align: left; }

@@ -20,12 +20,18 @@ export function confirmText(folders) {
 
 // result: the merged answers ({deleted, skipped, failed}); nameOf(id) gives a folder's name when one folder is concerned.
 export function resultText({ deleted, skipped, failed }, nameOf) {
-  const busy = skipped.filter(s => s.reason === 'folder_busy').length;
+  const count = (list, reason) => list.filter(x => x.reason === reason).length;
   const parts = [];
   if (deleted.length === 1) parts.push(`Đã xoá thư mục «${nameOf(deleted[0])}»`);
   else if (deleted.length) parts.push(`Đã xoá ${deleted.length} thư mục`);
-  if (busy) parts.push(`${busy} thư mục đang có ảnh tải lên hoặc đang xử lý, thử lại sau`);
-  if (failed.length) parts.push(`${failed.length} thư mục chưa xoá hết ảnh, thử lại sau`);
+  const notes = [
+    [count(skipped, 'folder_busy'), 'đang có ảnh tải lên hoặc đang xử lý, thử lại sau'],
+    [count(skipped, 'folder_deleting'), 'đang được xoá ở nơi khác'],
+    [count(failed, 's3_error'), 'chưa xoá hết ảnh, thử lại sau'],
+    [count(failed, 's3_unavailable'), 'chưa xoá được vì kho ảnh không phản hồi, thử lại sau'],
+    [count(failed, 'timeout'), 'còn ảnh chưa xoá, bấm xoá lại để tiếp tục'],
+  ];
+  for (const [n, what] of notes) if (n) parts.push(`${n} thư mục ${what}`);
   if (!parts.length) parts.push('Thư mục đã được xoá trước đó');
-  return { text: parts.join('; '), face: busy || failed.length ? 'dizzy' : 'wink' };
+  return { text: parts.join('; '), face: failed.length || count(skipped, 'folder_busy') ? 'dizzy' : 'wink' };
 }
