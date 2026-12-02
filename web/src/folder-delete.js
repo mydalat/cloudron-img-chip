@@ -35,3 +35,28 @@ export function resultText({ deleted, skipped, failed }, nameOf) {
   if (!parts.length) parts.push('Thư mục đã được xoá trước đó');
   return { text: parts.join('; '), face: failed.length || count(skipped, 'folder_busy') ? 'dizzy' : 'wink' };
 }
+
+// Choosing folders. While a delete runs ("deleting" holds its ids) the choice is frozen: nothing can be ticked, untick
+// or "select all" until the answer comes, and then selection mode ends.
+export const idleSelection = { selecting: false, sel: new Set(), deleting: null };
+
+export function selectionReducer(state, action) {
+  if (state.deleting && action.type !== 'done') return state;
+  switch (action.type) {
+    case 'start': return { ...state, selecting: true };
+    case 'exit': return idleSelection;
+    case 'toggle': {
+      const sel = new Set(state.sel);
+      sel.has(action.id) ? sel.delete(action.id) : sel.add(action.id);
+      return { ...state, sel };
+    }
+    case 'all': return { ...state, sel: new Set(action.ids) };
+    case 'keep': { // folders gone elsewhere leave the choice
+      const kept = [...state.sel].filter(id => action.ids.has(id));
+      return kept.length === state.sel.size ? state : { ...state, sel: new Set(kept) };
+    }
+    case 'delete': return { ...state, deleting: [...state.sel] };
+    case 'done': return idleSelection;
+    default: return state;
+  }
+}

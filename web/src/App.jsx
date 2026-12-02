@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
@@ -6,7 +6,7 @@ import { liveTabs, openTab } from './tab.js';
 import { BEAT_MS, beat, byFolder, forget, IDS_PER_REQUEST, idsToCheck, tidy, tidyList, newUploadId, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
 import { addHost, getHosts, subscribeHosts } from './toast-hosts.js';
 import { useLibrary } from './use-library.js';
-import { confirmText, FOLDERS_PER_REQUEST, resultText } from './folder-delete.js';
+import { confirmText, FOLDERS_PER_REQUEST, idleSelection, resultText, selectionReducer } from './folder-delete.js';
 
 const MAX_UPLOADS = 3;
 const BATCH = 500; // ids per rename/delete request (server limit)
@@ -397,11 +397,11 @@ function Segmented({ value, onChange, options, label, small }) {
 }
 
 // "Select all" with its third state: some, not all, chosen.
-function CheckAll({ total, chosen, onChange }) {
+function CheckAll({ total, chosen, onChange, disabled }) {
   const box = useRef(null);
   useEffect(() => { if (box.current) box.current.indeterminate = chosen > 0 && chosen < total; }, [chosen, total]);
   return (
-    <label className="check-all"><input ref={box} type="checkbox" checked={chosen === total && chosen > 0}
+    <label className="check-all"><input ref={box} type="checkbox" checked={chosen === total && chosen > 0} disabled={disabled}
       onChange={(e) => onChange(e.target.checked)} /> Chọn tất cả</label>
   );
 }
@@ -409,22 +409,17 @@ function CheckAll({ total, chosen, onChange }) {
 function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDelete, deleting }) {
   const [creating, setCreating] = useState(false);
   // Choosing folders to delete: the same pattern as choosing images (ticks on cards, select all, the bar at the bottom).
-  const [selecting, setSelecting] = useState(false);
-  const [sel, setSel] = useState(() => new Set());
+  // While a delete runs the choice is frozen (selectionReducer), and selection mode ends with the answer.
+  const [{ selecting, sel, deleting: removing }, select] = useReducer(selectionReducer, idleSelection);
   const [confirm, setConfirm] = useState(false);
-  const exitSelect = () => { setSelecting(false); setSel(new Set()); };
-  const toggle = (id) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  // Folders deleted meanwhile (here or elsewhere) leave the selection.
-  useEffect(() => {
-    const ids = new Set(folders.map(f => f.id));
-    setSel(s => ([...s].every(id => ids.has(id)) ? s : new Set([...s].filter(id => ids.has(id)))));
-  }, [folders]);
+  // Folders deleted elsewhere leave the selection (not during this tab's own delete: its choice stays as it was).
+  useEffect(() => { select({ type: 'keep', ids: new Set(folders.map(f => f.id)) }); }, [folders]);
   const chosen = folders.filter(f => sel.has(f.id));
   const selectable = folders.filter(f => !deleting.has(f.id));
-  const working = chosen.some(f => deleting.has(f.id));
+  const working = removing !== null;
   // Everything chosen was deleted elsewhere while the dialog was open: nothing left to confirm.
   useEffect(() => { if (confirm && !chosen.length) setConfirm(false); }, [confirm, chosen.length]);
-  const barShown = selecting && sel.size > 0;
+  const barShown = selecting && (sel.size > 0 || working);
   return (
     <section>
       <div className="section-head">
@@ -434,7 +429,7 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
         </div>
         <div className="tools">
           {folders.length > 0 && (
-            <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => (selecting ? exitSelect() : setSelecting(true))} disabled={working}>{selecting ? 'Xong' : 'Chọn'}</button>
+            <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => select({ type: selecting ? 'exit' : 'start' })} disabled={working}>{selecting ? 'Xong' : 'Chọn'}</button>
           )}
           <button className="btn primary press" onClick={() => setCreating(true)} disabled={booting || selecting}>
             <PlusIcon /> Thư mục mới
@@ -443,8 +438,9 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
       </div>
       {selecting && (
         <div className="select-row">
-          <CheckAll total={selectable.length} chosen={sel.size} onChange={(all) => setSel(all ? new Set(selectable.map((f) => f.id)) : new Set())} />
-          <span className="muted">{sel.size} / {selectable.length} thư mục</span>
+          <CheckAll total={working ? sel.size : selectable.length} chosen={sel.size} disabled={working}
+            onChange={(all) => select({ type: 'all', ids: all ? selectable.map((f) => f.id) : [] })} />
+          <span className="muted">{sel.size} / {working ? sel.size : selectable.length} thư mục</span>
         </div>
       )}
       <div className="folder-grid">
@@ -452,18 +448,19 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
         {booting
           ? Array.from({ length: 3 }, (_, i) => <div key={i} className="folder-card skel" style={{ '--i': i }}><div className="skel-tile shimmer" /><div className="skel-line shimmer" /><div className="skel-line short shimmer" /></div>)
           : folders.map((f, i) => {
-              const removing = deleting.has(f.id);
-              const busy = removing || jobs.some((j) => j.folder_id === f.id && ['queued', 'uploading', 'processing'].includes(j.status));
+              const going = deleting.has(f.id);
+              const busy = going || jobs.some((j) => j.folder_id === f.id && ['queued', 'uploading', 'processing'].includes(j.status));
               return (
-                <button key={f.id} className={'folder-card press enter' + (sel.has(f.id) ? ' checked' : '') + (removing ? ' deleting' : '')} style={{ '--i': Math.min(i, 8) }}
-                  onClick={() => (selecting ? toggle(f.id) : onOpen(f.id))} aria-pressed={selecting ? sel.has(f.id) : undefined} disabled={removing}>
+                <button key={f.id} className={'folder-card press enter' + (sel.has(f.id) ? ' checked' : '') + (going ? ' deleting' : '')} style={{ '--i': Math.min(i, 8) }}
+                  onClick={() => (selecting ? select({ type: 'toggle', id: f.id }) : onOpen(f.id))} aria-pressed={selecting ? sel.has(f.id) : undefined}
+                  disabled={going || working}>
                   {selecting && <span className={'check on' + (sel.has(f.id) ? ' ticked' : '')} aria-hidden="true"><span /></span>}
                   <div className="tile">
                     <img key={busy ? 'busy' : 'idle'} className={'face swap' + (busy ? ' working' : '')} src={art(busy ? 'w-focus' : 'f-' + f.face)} alt="" width="180" height="180" />
                     {f.item_count > 0 && <span className="count">{f.item_count}</span>}
                   </div>
                   <span className="fname">{f.name}</span>
-                  <span className="fmeta">{removing ? 'Đang xoá…' : busy ? 'Đang xử lý ảnh…' : f.item_count ? `${f.item_count} ảnh · ${ago(f.latest_at)}` : 'Chưa có ảnh'}</span>
+                  <span className="fmeta">{going ? 'Đang xoá…' : busy ? 'Đang xử lý ảnh…' : f.item_count ? `${f.item_count} ảnh · ${ago(f.latest_at)}` : 'Chưa có ảnh'}</span>
                 </button>
               );
             })}
@@ -473,14 +470,20 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
       </div>
       {toBody(<div className={'bulk-bar' + (barShown ? ' show' : '')} aria-hidden={!barShown} inert={!barShown} aria-busy={working}
         onFocus={(e) => { if (!barShown) e.target.blur(); }}>
-        <span>{working ? <>Đang xoá <b>{sel.size}</b> thư mục…</> : <><b>{sel.size}</b> thư mục đã chọn</>}</span>
+        <span>{working ? <>Đang xoá <b>{removing.length}</b> thư mục…</> : <><b>{sel.size}</b> thư mục đã chọn</>}</span>
         <div className="bulk-actions">
           <button className="btn danger press" aria-label={working ? 'Đang xoá' : 'Xoá'} onClick={() => setConfirm(true)} disabled={working}
             tabIndex={barShown ? undefined : -1}><TrashIcon /> <span className="hide-sm">{working ? 'Đang xoá…' : 'Xoá'}</span></button>
         </div>
       </div>)}
       {confirm && chosen.length > 0 && toBody(<DeleteModal label="Xoá thư mục" {...confirmText(chosen)} onCancel={() => setConfirm(false)}
-        onConfirm={async () => { setConfirm(false); if (!chosen.length) return; await onDelete(chosen.map(f => f.id)); exitSelect(); }} />)}
+        onConfirm={async () => {
+          setConfirm(false);
+          const ids = chosen.map(f => f.id);
+          if (!ids.length) return;
+          select({ type: 'delete' });
+          try { await onDelete(ids); } finally { select({ type: 'done' }); }
+        }} />)}
     </section>
   );
 }
