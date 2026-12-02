@@ -1,3 +1,6 @@
+[0.2.8]
+* Màn Thư mục giờ chỉ ghi số thư mục (ví dụ «5 thư mục»), bỏ dòng «ảnh đã gỡ watermark lưu trên S3» cho gọn.
+
 [0.2.7]
 * Xoá được thư mục trống: mở thư mục không còn ảnh nào, bấm «Xoá thư mục» rồi giữ nút để xoá. Thư mục còn ảnh thì nút không hiện. Nếu có người đang tải ảnh vào thư mục hay ảnh đang được xử lý, app báo «Thư mục đang có ảnh tải lên hoặc đang xử lý, thử lại sau.» thay vì xoá. Ai đang mở thư mục đó ở tab hay máy khác sẽ được đưa về màn Thư mục kèm thông báo «Thư mục này vừa bị xoá ở nơi khác».
 * Mở cùng một thư mục ở hai tab hay hai máy: thư mục mới tạo, ảnh đổi tên và ảnh bị xoá ở bên này hiện ngay ở bên kia, không cần tải lại trang. Nếu đang xem lớn đúng ảnh vừa bị xoá ở nơi khác, ảnh tự đóng kèm thông báo «Ảnh này vừa bị xoá ở nơi khác», và ảnh đó tự bỏ khỏi các ảnh đang chọn. Khi xoá hay đổi tên nhiều ảnh mà bị lỗi giữa chừng, những ảnh đã xong vẫn hiện đúng ở mọi tab.
