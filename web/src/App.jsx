@@ -6,7 +6,7 @@ import { liveTabs, openTab } from './tab.js';
 import { BEAT_MS, beat, byFolder, forget, IDS_PER_REQUEST, idsToCheck, tidy, tidyList, newUploadId, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
 import { addHost, getHosts, subscribeHosts } from './toast-hosts.js';
 import { useLibrary } from './use-library.js';
-import { confirmText, FOLDERS_PER_REQUEST, idleSelection, resultText, selectionReducer } from './folder-delete.js';
+import { confirmText, FOLDERS_PER_REQUEST, idleSelection, resultText, selectionReducer, settleText, stillThere } from './folder-delete.js';
 
 const MAX_UPLOADS = 3;
 const BATCH = 500; // ids per rename/delete request (server limit)
@@ -159,9 +159,25 @@ export default function App() {
     if (!deletingFolders.current.has(openId)) toast('Thư mục này vừa bị xoá ở nơi khác', 'dizzy');
   }, [booting, openId, folders, toast]);
 
+  // Deletes under way here. The server's events often remove the folders before it answers: once all of a delete's
+  // folders have left the list it is announced at once, and the answer only adds what was left undone.
+  const runs = useRef(new Set());
+  useEffect(() => {
+    if (booting) return;
+    const present = new Set(folders.map(f => f.id));
+    for (const run of runs.current) {
+      if (run.announced || stillThere(run.ids, present)) continue;
+      run.announced = true;
+      const { text, face } = resultText({ deleted: run.ids, skipped: [], failed: [] }, id => run.names.get(id));
+      toast(text, face);
+    }
+  }, [booting, folders, toast]);
+
   // Folders with every image in them. The server skips a folder with work in progress and keeps images S3 refused.
   async function deleteFolders(ids) {
     const names = new Map(folders.map(f => [f.id, f.name]));
+    const run = { ids, names, announced: false };
+    runs.current.add(run);
     for (const id of ids) deletingFolders.current.add(id);
     setDeletingIds(prev => new Set([...prev, ...ids]));
     const result = { deleted: [], skipped: [], failed: [] };
@@ -171,9 +187,11 @@ export default function App() {
         for (const k of Object.keys(result)) result[k].push(...r[k]);
       }
       if (result.deleted.includes(openId)) setOpenId(null);
-      const { text, face } = resultText(result, id => names.get(id));
-      toast(text, face);
+      const notice = settleText(result, run.announced, id => names.get(id));
+      run.announced = true;
+      if (notice) toast(notice.text, notice.face);
     } catch (error) { report(error); }
+    runs.current.delete(run);
     await refresh();
     for (const id of ids) deletingFolders.current.delete(id);
     setDeletingIds(prev => new Set([...prev].filter(id => !ids.includes(id))));
@@ -417,9 +435,11 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
   const chosen = folders.filter(f => sel.has(f.id));
   const selectable = folders.filter(f => !deleting.has(f.id));
   const working = removing !== null;
+  // While deleting, the bar counts the folders still in the list; once none is left the selection ends with the next event.
+  const left = working ? stillThere(removing, new Set(folders.map(f => f.id))) : 0;
   // Everything chosen was deleted elsewhere while the dialog was open: nothing left to confirm.
   useEffect(() => { if (confirm && !chosen.length) setConfirm(false); }, [confirm, chosen.length]);
-  const barShown = selecting && (sel.size > 0 || working);
+  const barShown = selecting && (working ? left > 0 : sel.size > 0);
   return (
     <section>
       <div className="section-head">
@@ -470,7 +490,7 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
       </div>
       {toBody(<div className={'bulk-bar' + (barShown ? ' show' : '')} aria-hidden={!barShown} inert={!barShown} aria-busy={working}
         onFocus={(e) => { if (!barShown) e.target.blur(); }}>
-        <span>{working ? <>Đang xoá <b>{removing.length}</b> thư mục…</> : <><b>{sel.size}</b> thư mục đã chọn</>}</span>
+        <span>{working ? <>Đang xoá <b>{left}</b> thư mục…</> : <><b>{sel.size}</b> thư mục đã chọn</>}</span>
         <div className="bulk-actions">
           <button className="btn danger press" aria-label={working ? 'Đang xoá' : 'Xoá'} onClick={() => setConfirm(true)} disabled={working}
             tabIndex={barShown ? undefined : -1}><TrashIcon /> <span className="hide-sm">{working ? 'Đang xoá…' : 'Xoá'}</span></button>
@@ -481,8 +501,8 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
           setConfirm(false);
           const ids = chosen.map(f => f.id);
           if (!ids.length) return;
-          select({ type: 'delete' });
-          try { await onDelete(ids); } finally { select({ type: 'done' }); }
+          select({ type: 'delete', ids });
+          try { await onDelete(ids); } finally { select({ type: 'done', ids }); }
         }} />)}
     </section>
   );

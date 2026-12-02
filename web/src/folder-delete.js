@@ -36,12 +36,26 @@ export function resultText({ deleted, skipped, failed }, nameOf) {
   return { text: parts.join('; '), face: failed.length || count(skipped, 'folder_busy') ? 'dizzy' : 'wink' };
 }
 
+// How many of the folders being deleted are still in the list (the server's events can remove them before it answers).
+export function stillThere(ids, present) {
+  return ids.filter(id => present.has(id)).length;
+}
+
+// The notice when the server answers. A delete already announced (its folders vanished first) adds nothing more unless
+// some folders were left as they were; a folder already gone is no news then.
+export function settleText(result, announced, nameOf) {
+  if (!announced) return resultText(result, nameOf);
+  const rest = { deleted: [], skipped: result.skipped.filter(s => s.reason !== 'not_found'), failed: result.failed };
+  return rest.skipped.length || rest.failed.length ? resultText(rest, nameOf) : null;
+}
+
 // Choosing folders. While a delete runs ("deleting" holds its ids) the choice is frozen: nothing can be ticked, untick
-// or "select all" until the answer comes, and then selection mode ends.
+// or "select all". Selection mode ends as soon as every folder being deleted has left the list, or with the answer if
+// that comes first; a late answer ("done" with the ids it was for) leaves a newer choice alone.
 export const idleSelection = { selecting: false, sel: new Set(), deleting: null };
 
 export function selectionReducer(state, action) {
-  if (state.deleting && action.type !== 'done') return state;
+  if (state.deleting && action.type !== 'done' && action.type !== 'keep') return state;
   switch (action.type) {
     case 'start': return { ...state, selecting: true };
     case 'exit': return idleSelection;
@@ -52,11 +66,12 @@ export function selectionReducer(state, action) {
     }
     case 'all': return { ...state, sel: new Set(action.ids) };
     case 'keep': { // folders gone elsewhere leave the choice
+      if (state.deleting) return stillThere(state.deleting, action.ids) ? state : idleSelection;
       const kept = [...state.sel].filter(id => action.ids.has(id));
       return kept.length === state.sel.size ? state : { ...state, sel: new Set(kept) };
     }
-    case 'delete': return { ...state, deleting: [...state.sel] };
-    case 'done': return idleSelection;
+    case 'delete': return { ...state, deleting: action.ids };
+    case 'done': return state.deleting && state.deleting.join() === action.ids.join() ? idleSelection : state;
     default: return state;
   }
 }
