@@ -7,11 +7,13 @@ platform). Requests that change data must carry the app's own Origin. Errors are
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import logging
 import re
 import shutil
 import sqlite3
+import threading
 import unicodedata
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Executor
@@ -109,6 +111,8 @@ def create_app(
     executor_factory: Callable[[], Executor] | None = None,
 ) -> FastAPI:
     state: dict[str, Any] = {}
+    receiving: collections.Counter[str] = collections.Counter()  # uploads whose body is arriving, per folder
+    receiving_lock = threading.Lock()
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -227,11 +231,17 @@ def create_app(
     @app.delete("/api/folders/{folder_id}", status_code=204, dependencies=mutating)
     async def delete_folder(folder_id: str) -> Response:
         """Only an empty folder: no image and no unfinished job. Nothing to remove from S3."""
-        result = await run_in_threadpool(state["db"].delete_empty_folder, folder_id)
+        def delete() -> str:
+            with receiving_lock:
+                return state["db"].delete_empty_folder(folder_id, receiving=receiving[folder_id] > 0)
+
+        result = await run_in_threadpool(delete)
         if result == "missing":
             raise NOT_FOUND
-        if result == "busy":
+        if result == "has_images":
             raise ApiError(409, "folder_not_empty", "Thư mục còn ảnh, xoá ảnh trước.")
+        if result == "in_progress":
+            raise ApiError(409, "folder_busy", "Thư mục đang có ảnh tải lên hoặc đang xử lý, thử lại sau.")
         state["broker"].publish("folder_deleted", {"id": folder_id})
         return Response(status_code=204)
 
@@ -242,9 +252,32 @@ def create_app(
 
     @app.post("/api/folders/{folder_id}/uploads", status_code=202, dependencies=mutating)
     async def upload(folder_id: str, request: Request) -> dict[str, Any]:
+        # A folder receiving a file cannot be deleted (delete_folder): counted from before its existence check until the
+        # job is registered (or the upload is refused), under the same lock the deletion holds through its transaction.
+        await run_in_threadpool(begin_receiving, folder_id)
+        try:
+            return await receive_upload(folder_id, request)
+        finally:
+            await run_in_threadpool(end_receiving, folder_id)
+
+    def begin_receiving(folder_id: str) -> None:
+        with receiving_lock:
+            receiving[folder_id] += 1
+        try:
+            folder_or_404(folder_id)
+        except BaseException:
+            end_receiving(folder_id)
+            raise
+
+    def end_receiving(folder_id: str) -> None:
+        with receiving_lock:
+            receiving[folder_id] -= 1
+            if receiving[folder_id] <= 0:
+                del receiving[folder_id]
+
+    async def receive_upload(folder_id: str, request: Request) -> dict[str, Any]:
         # Every check runs before the body is read: nothing reaches the disk for a request that will be refused.
         s: Settings = state["settings"]
-        folder_or_404(folder_id)
         storage()
         if disk_free_gb(s.tmp_dir) < s.min_free_disk_gb:
             raise ApiError(507, "disk_full", "Ổ đĩa tạm của app sắp đầy, thử lại sau ít phút.")

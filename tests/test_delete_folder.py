@@ -1,5 +1,8 @@
 """Deleting a folder: only an empty one, atomically against an upload arriving into it."""
 
+import asyncio
+import threading
+
 import app.main as main
 from app.db import Database, now
 from tests.test_api import ORIGIN, client, folder, png, wait_done  # noqa: F401 - client is a fixture
@@ -52,7 +55,9 @@ def test_a_folder_with_an_unfinished_job_is_kept_and_failed_jobs_go_with_it(clie
     db = Database(client.settings.db_path)
     for status in ("queued", "processing", "uploading"):
         job = queued_job(db, f["id"], status)
-        assert delete(client, f["id"]).status_code == 409, status
+        r = delete(client, f["id"])
+        assert r.status_code == 409, status
+        assert r.json() == {"error": "folder_busy", "message": "Thư mục đang có ảnh tải lên hoặc đang xử lý, thử lại sau."}
         db.delete_job(job["id"])
     failed = queued_job(db, f["id"], "error")
     assert delete(client, f["id"]).status_code == 204
@@ -73,3 +78,30 @@ def test_an_upload_whose_folder_is_deleted_while_it_arrives_gets_a_clear_404(cli
     assert r.status_code == 404 and r.json()["message"] == "Thư mục không còn, có thể vừa bị xoá."
     assert client.get("/api/jobs").json()["jobs"] == []
     assert list(client.settings.tmp_dir.iterdir()) == []
+
+
+def test_a_file_still_arriving_blocks_the_deletion_until_its_upload_ends(client, monkeypatch):
+    f = folder(client)
+    original = main.receive_file
+    arriving, release = threading.Event(), threading.Event()
+
+    async def slow(request, path, limit):
+        result = await original(request, path, limit)
+        arriving.set()
+        await asyncio.to_thread(release.wait, 10)
+        return result
+
+    monkeypatch.setattr(main, "receive_file", slow)
+    answers = []
+    upload = threading.Thread(target=lambda: answers.append(client.post(
+        f"/api/folders/{f['id']}/uploads", files={"file": ("a.png", b"not an image", "image/png")}, headers=ORIGIN)))
+    upload.start()
+    try:
+        assert arriving.wait(10)
+        r = delete(client, f["id"])
+        assert r.status_code == 409 and r.json()["error"] == "folder_busy"
+    finally:
+        release.set()
+        upload.join(10)
+    assert answers[0].status_code == 415  # refused once received: no job, so the folder is empty again
+    assert delete(client, f["id"]).status_code == 204

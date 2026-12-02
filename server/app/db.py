@@ -150,8 +150,8 @@ class Database:
         assert folder is not None
         return folder
 
-    def delete_empty_folder(self, folder_id: str) -> str:
-        """'deleted', 'missing', or 'busy' when it still has an image or an unfinished job.
+    def delete_empty_folder(self, folder_id: str, receiving: bool = False) -> str:
+        """'deleted', 'missing', 'has_images', or 'in_progress' when a job is unfinished or a file is arriving (receiving).
 
         One immediate transaction, so an upload registering its job (insert_job) runs entirely before or after it:
         either the job makes the folder busy, or the job finds the folder gone. Finished and failed jobs of the folder go
@@ -159,13 +159,14 @@ class Database:
         with self.tx() as conn:
             if conn.execute("SELECT 1 FROM folders WHERE id = ?", (folder_id,)).fetchone() is None:
                 return "missing"
-            busy = conn.execute(
-                f"""SELECT EXISTS (SELECT 1 FROM items WHERE folder_id = ?)
-                       OR EXISTS (SELECT 1 FROM jobs WHERE folder_id = ? AND status IN ({','.join('?' * len(ACTIVE))}))""",
-                (folder_id, folder_id, *ACTIVE),
-            ).fetchone()[0]
-            if busy:
-                return "busy"
+            if conn.execute("SELECT 1 FROM items WHERE folder_id = ? LIMIT 1", (folder_id,)).fetchone():
+                return "has_images"
+            active = conn.execute(
+                f"SELECT 1 FROM jobs WHERE folder_id = ? AND status IN ({','.join('?' * len(ACTIVE))}) LIMIT 1",
+                (folder_id, *ACTIVE),
+            ).fetchone()
+            if active or receiving:
+                return "in_progress"
             conn.execute("DELETE FROM jobs WHERE folder_id = ?", (folder_id,))
             conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
             return "deleted"

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyDeleted, applyFolderDeleted, applyRenamed, withLatestName } from './library-events.js';
+import { applyDeleted, applyFolderDeleted, applyRenamed, withLatestName, withoutFolders } from './library-events.js';
 
 const item = (id, name, folder_id = 'f1') => ({ id, name, folder_id });
 const base = { folderId: 'f1', items: [item('a', 'a.png'), item('b', 'b.png')], jobs: [], folders: [] };
@@ -46,4 +46,11 @@ test('a deleted folder leaves the folder list with its failed jobs; applied twic
   assert.deepEqual(next.folders.map(f => f.id), ['f1']);
   assert.deepEqual(next.jobs.map(j => j.id), ['j2']);
   assert.equal(applyFolderDeleted(next, { id: 'f2' }), next);
+});
+
+test('a folder list read before a deletion does not bring the deleted folder back', () => {
+  const late = [{ id: 'f1' }, { id: 'f2' }];
+  assert.deepEqual(withoutFolders(late, new Set(['f2'])).map(f => f.id), ['f1']);
+  assert.equal(withoutFolders(late, new Set()), late);
+  assert.equal(withoutFolders(late, new Set(['f9'])), late);
 });

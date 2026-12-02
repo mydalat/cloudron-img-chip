@@ -154,7 +154,7 @@ export default function App() {
     if (booting || !openId || folders.some(f => f.id === openId)) return;
     setOpenId(null);
     if (deletingFolder.current !== openId) toast('Thư mục này vừa bị xoá ở nơi khác', 'dizzy');
-  }, [booting, openId, folders]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [booting, openId, folders, toast]);
 
   async function deleteFolder(folder) {
     deletingFolder.current = folder.id;

@@ -4,6 +4,11 @@ export function withLatestName(item, names) {
   return names.has(item.id) && names.get(item.id) !== item.name ? { ...item, name: names.get(item.id) } : item;
 }
 
+// Folders deleted while this page is open: a list read before the deletion (still in flight) must not bring one back.
+export function withoutFolders(folders, gone) {
+  return gone.size && folders.some(f => gone.has(f.id)) ? folders.filter(f => !gone.has(f.id)) : folders;
+}
+
 // A folder deleted (it was empty): its card leaves the folder screen, and its failed jobs leave the queue with it.
 export function applyFolderDeleted(data, { id }) {
   if (!data.folders.some(f => f.id === id) && !data.jobs.some(j => j.folder_id === id)) return data;

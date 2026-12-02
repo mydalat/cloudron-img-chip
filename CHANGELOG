@@ -1,5 +1,5 @@
 [0.2.7]
-* Xoá được thư mục trống: mở thư mục không còn ảnh nào, bấm «Xoá thư mục» rồi giữ nút để xoá. Thư mục còn ảnh thì nút không hiện. Ai đang mở thư mục đó ở tab hay máy khác sẽ được đưa về màn Thư mục kèm thông báo.
+* Xoá được thư mục trống: mở thư mục không còn ảnh nào, bấm «Xoá thư mục» rồi giữ nút để xoá. Thư mục còn ảnh thì nút không hiện; nếu có người đang tải ảnh vào hay ảnh đang được xử lý, app báo thử lại sau thay vì xoá. Ai đang mở thư mục đó ở tab hay máy khác sẽ được đưa về màn Thư mục kèm thông báo.
 * Mở cùng một thư mục ở hai tab hay hai máy: ảnh đổi tên hoặc xoá ở tab này hiện ngay ở tab kia, không cần tải lại trang; thư mục mới tạo cũng hiện ngay. Nếu đang xem lớn đúng ảnh vừa bị xoá ở nơi khác, ảnh tự đóng kèm thông báo «Ảnh này vừa bị xoá ở nơi khác», và ảnh đó tự bỏ khỏi các ảnh đang chọn. Nếu một lượt xoá hay đổi tên nhiều ảnh bị lỗi giữa chừng, các ảnh đã xử lý xong vẫn hiện đúng ở tab khác.
 * Trên điện thoại và máy tính bảng cảm ứng, mọi nút cao 48 px cho dễ chạm.
 * Trong thư mục, cụm nút chuyển lưới/danh sách và nút «Chọn» bên cạnh giờ cao bằng nhau (44 px trên máy tính dùng chuột, 48 px trên điện thoại và máy tính bảng cảm ứng), nên hai mép trên dưới thẳng hàng; mỗi nút vẫn đủ lớn để chạm bằng ngón tay.

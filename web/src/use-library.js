@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { preload, request, subscribe } from './api.js';
-import { applyDeleted, applyFolderDeleted, applyRenamed, withLatestName } from './library-events.js';
+import { applyDeleted, applyFolderDeleted, applyRenamed, withLatestName, withoutFolders } from './library-events.js';
 
 // Each snapshot belongs to one opened folder. Invalidate in-flight reads when a
 // newer event arrives so old queue positions or finished jobs cannot reappear.
@@ -26,10 +26,11 @@ export function useLibrary(folderId, toast) {
     // Folder counts come from the server: one small request shortly after new images, never a local "+1" that a
     // concurrent snapshot could count twice.
     let foldersTimer;
+    const goneFolders = new Set();
     const refreshFolders = () => {
       clearTimeout(foldersTimer);
       foldersTimer = setTimeout(() => read('folders').then(({ folders }) => {
-        if (!controller.signal.aborted) setData(prev => ({ ...prev, folders }));
+        if (!controller.signal.aborted) setData(prev => ({ ...prev, folders: withoutFolders(folders, goneFolders) }));
       }, () => {}), 300);
     };
     const read = path => request(path, 'GET', undefined, controller.signal);
@@ -74,7 +75,7 @@ export function useLibrary(folderId, toast) {
           const waiting = prev.folderId === folderId ? prev.jobs.filter(j => j.status === 'done') : [];
           const held = new Set(waiting.map(j => j.item_id));
           setData({
-            ...folders, status, folderId,
+            folders: withoutFolders(folders.folders, goneFolders), status, folderId,
             jobs: [...jobs.jobs, ...waiting.filter(j => !jobs.jobs.some(x => x.id === j.id))],
             items: items.items.filter(it => !held.has(it.id)),
           });
@@ -126,6 +127,8 @@ export function useLibrary(folderId, toast) {
         refreshFolders();
       },
       folder_deleted(event) {
+        goneFolders.add(event.id);
+        clearTimeout(foldersTimer);
         setData(prev => applyFolderDeleted(prev, event));
         if (pending) version++;
       },
