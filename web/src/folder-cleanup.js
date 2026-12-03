@@ -1,0 +1,27 @@
+// "Dọn": the folders old enough to clear, chosen by age range, then deleted through the usual bulk delete.
+
+const DAY = 24 * 60 * 60 * 1000;
+const DAYS = { all: 0, '5d': 5, '7d': 7 };
+
+export const CLEANUP_RANGES = [
+  { value: 'all', label: 'Tất cả' },
+  { value: '5d', label: 'Cũ hơn 5 ngày' },
+  { value: '7d', label: 'Cũ hơn 1 tuần' },
+];
+
+// A folder's age runs from its newest image, or from its creation when it has none. "Older than N days" means that time
+// is before now - N × 24 h. Folders being deleted (deleting: a Set of ids) are never offered.
+export function cleanupIds(folders, range, now, deleting = new Set()) {
+  if (!(range in DAYS)) throw new Error('unknown range: ' + range);
+  const limit = now - DAYS[range] * DAY;
+  return folders
+    .filter(f => !deleting.has(f.id))
+    .filter(f => range === 'all' || Date.parse(f.latest_at || f.created_at) < limit)
+    .map(f => f.id);
+}
+
+export function cleanupText(folders) {
+  if (!folders.length) return 'Không có thư mục nào';
+  const images = folders.reduce((n, f) => n + (f.item_count || 0), 0);
+  return `${folders.length} thư mục, ${images} ảnh`;
+}

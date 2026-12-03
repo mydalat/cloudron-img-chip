@@ -267,6 +267,9 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .modal input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(43,108,243,.12); }
 .modal-actions { display: flex; gap: 8px; margin-top: 18px; width: 100%; }
 .modal-actions .btn { flex: 1; justify-content: center; }
+.modal .seg { width: 100%; margin-top: 16px; }
+.modal .seg + p { margin-top: 10px; }
+.modal .seg-btn { padding-inline: 8px; font-size: 14px; white-space: normal; text-align: center; }
 @keyframes modal { from { opacity: 0; transform: scale(0.96); } }
 .lightbox { width: min(1000px, 100%); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); background: #fff; border-radius: 24px; overflow: hidden; display: flex; flex-direction: column; animation: modal 240ms var(--ease-out); }
 .lb-img .thumb-box { aspect-ratio: auto; height: min(70vh, 680px); height: min(70dvh, 680px); background: #f4f5f7; }

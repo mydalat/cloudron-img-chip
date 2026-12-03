@@ -6,6 +6,8 @@ import { liveTabs, openTab } from './tab.js';
 import { BEAT_MS, beat, byFolder, forget, IDS_PER_REQUEST, idsToCheck, tidy, tidyList, newUploadId, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
 import { addHost, getHosts, subscribeHosts } from './toast-hosts.js';
 import { useLibrary } from './use-library.js';
+import { CLEANUP_RANGES, cleanupIds, cleanupText } from './folder-cleanup.js';
+import { downloadName, ZIP_MAX_ITEMS } from './download-name.js';
 import { confirmText, FOLDERS_PER_REQUEST, idleSelection, resultText, selectionReducer, settleText, stillThere } from './folder-delete.js';
 
 const MAX_UPLOADS = 3;
@@ -28,7 +30,13 @@ const toBody = (node) => createPortal(node, document.body);
 let lastStamp = 0;
 const stamp = () => new Date((lastStamp = Math.max(Date.now(), lastStamp + 1))).toISOString();
 const uid = () => Math.random().toString(36).slice(2, 10);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Open a download link the way a tap on it would (the server sends it as an attachment, so the page stays).
+function follow(href, name) {
+  const a = document.createElement('a');
+  a.href = href;
+  if (name) a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+}
 function fmtBytes(n) {
   if (n < 1024) return n + ' B';
   if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
@@ -430,6 +438,7 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
   // While a delete runs the choice is frozen (selectionReducer), and selection mode ends with the answer.
   const [{ selecting, sel, deleting: removing }, select] = useReducer(selectionReducer, idleSelection);
   const [confirm, setConfirm] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
   // Folders deleted elsewhere leave the selection (not during this tab's own delete: its choice stays as it was).
   useEffect(() => { select({ type: 'keep', ids: new Set(folders.map(f => f.id)) }); }, [folders]);
   const chosen = folders.filter(f => sel.has(f.id));
@@ -450,6 +459,9 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
         <div className="tools">
           {folders.length > 0 && (
             <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => select({ type: selecting ? 'exit' : 'start' })} disabled={working}>{selecting ? 'Xong' : 'Chọn'}</button>
+          )}
+          {folders.length > 0 && (
+            <button className="btn press" onClick={() => setCleaning(true)} disabled={working || booting}>Dọn</button>
           )}
           <button className="btn primary press" onClick={() => setCreating(true)} disabled={booting || selecting}>
             <PlusIcon /> Thư mục mới
@@ -496,6 +508,8 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
             tabIndex={barShown ? undefined : -1}><TrashIcon /> <span className="hide-sm">{working ? 'Đang xoá…' : 'Xoá'}</span></button>
         </div>
       </div>)}
+      {cleaning && toBody(<CleanupModal folders={folders} deleting={deleting} onCancel={() => setCleaning(false)}
+        onChoose={(ids) => { setCleaning(false); select({ type: 'start' }); select({ type: 'all', ids }); }} />)}
       {confirm && chosen.length > 0 && toBody(<DeleteModal label="Xoá thư mục" {...confirmText(chosen)} onCancel={() => setConfirm(false)}
         onConfirm={async () => {
           setConfirm(false);
@@ -557,14 +571,22 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
     if (notice) toast('Ảnh này vừa bị xoá ở nơi khác', 'dizzy');
   }, [folder.items, loading]);
 
+  // One image downloads as it is; several come as one ZIP made by the server (a phone allows one download per tap).
+  const [zipping, setZipping] = useState(false);
   const download = async (items) => {
-    for (const it of items) {
-      const a = document.createElement('a');
-      a.href = it.download_url; a.download = it.name;
-      document.body.appendChild(a); a.click(); a.remove();
-      await sleep(250);
+    if (items.length === 1) {
+      follow(items[0].download_url, downloadName(items[0].name));
+      toast('Đang tải ảnh', 'happy');
+      return;
     }
-    toast(items.length > 1 ? `Đang tải ${items.length} ảnh` : 'Đang tải ảnh', 'happy');
+    if (items.length > ZIP_MAX_ITEMS) { toast(`Mỗi lần tải ZIP tối đa ${ZIP_MAX_ITEMS} ảnh`, 'dizzy'); return; }
+    setZipping(true);
+    toast(`Đang tạo tệp ZIP ${items.length} ảnh`, 'happy');
+    try {
+      const { url } = await request('zips', 'POST', { folder_id: folder.id, ids: items.map(it => it.id) });
+      follow(url);
+    } catch (error) { toast(error.message, 'dizzy'); }
+    setZipping(false);
   };
   async function remove(ids) {
     setModal(null);
@@ -670,7 +692,8 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
         onFocus={(e) => { if (!(selecting && sel.size)) e.target.blur(); }}>
         <span><b>{sel.size}</b> ảnh đã chọn</span>
         <div className="bulk-actions">
-          <button className="btn press" aria-label="Tải về" onClick={() => download(selected)}><DownloadIcon /> <span className="hide-sm">Tải về</span></button>
+          <button className="btn press" aria-label={selected.length > 1 ? `Tải ZIP ${selected.length} ảnh` : 'Tải về'} onClick={() => download(selected)}
+            disabled={zipping}><DownloadIcon /> <span className="hide-sm">{selected.length > 1 ? 'Tải ZIP' : 'Tải về'}</span></button>
           <button className="btn press" aria-label="Đổi tên" onClick={() => setModal({ type: 'rename', items: selected })}><EditIcon /> <span className="hide-sm">Đổi tên</span></button>
           <button className="btn danger press" aria-label="Xoá" onClick={() => setModal({ type: 'delete', items: selected })}><TrashIcon /> <span className="hide-sm">Xoá</span></button>
         </div>
@@ -920,6 +943,32 @@ function DeleteModal({ items = [], label = 'Xoá ảnh', title = `Xoá ${items.l
             <span className="hold-fill" aria-hidden="true" />
             <span className="hold-label">Giữ để xoá</span>
           </button>
+        </div>
+      </div>
+    </Overlay>
+  );
+}
+
+// "Dọn": pick an age range, see how much it covers, then choose those folders for the usual bulk delete.
+function CleanupModal({ folders, deleting, onCancel, onChoose }) {
+  const [range, setRange] = useState('7d');
+  const [closing, exit] = useExit();
+  const [now] = useState(() => Date.now());
+  const ids = cleanupIds(folders, range, now, deleting);
+  const picked = folders.filter(f => ids.includes(f.id));
+  const body = useRef(null);
+  useEffect(() => { body.current.querySelector('[role="tab"][aria-selected="true"]')?.focus(); }, []);
+  const cancel = () => exit(onCancel);
+  return (
+    <Overlay label="Dọn thư mục" closing={closing} onCancel={cancel}>
+      <div className="modal" ref={body} onClick={(e) => e.stopPropagation()}>
+        <img src={art('f-wink')} alt="" width="96" height="96" />
+        <h2>Dọn thư mục</h2>
+        <Segmented label="Chọn thư mục theo tuổi" value={range} onChange={setRange} options={CLEANUP_RANGES} />
+        <p className="muted" aria-live="polite">{cleanupText(picked)}</p>
+        <div className="modal-actions">
+          <button className="btn press" onClick={cancel}>Huỷ</button>
+          <button className="btn primary press" disabled={!ids.length} onClick={() => exit(() => onChoose(ids))}>Chọn các thư mục này</button>
         </div>
       </div>
     </Overlay>
