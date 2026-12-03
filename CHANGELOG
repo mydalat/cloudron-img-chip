@@ -1,3 +1,10 @@
+[0.2.14]
+* Ô chọn và thẻ đang chọn đổi sang màu navy cho đồng bộ với các nút: thẻ thư mục và thẻ ảnh (cả dạng lưới lẫn danh sách) khi được chọn có viền navy và nền xanh rất nhạt, giữ nguyên viền khi rê chuột. Ô tích có nền navy, viền trắng và dấu tích hiện mượt; ô trống có viền xám rõ hơn. Khi dùng bàn phím, ô và thẻ đang được trỏ tới có vòng focus riêng, không lẫn với trạng thái đã chọn.
+* Ô «Chọn tất cả» dùng cùng kiểu ô tích đó; khi mới chọn một phần, ô hiện gạch ngang trắng trên nền navy. Trên điện thoại vùng chạm vẫn đủ 44 điểm.
+* Hộp «Dọn thư mục»: nút chính giờ ghi ngắn «Chọn N thư mục» (ví dụ «Chọn 3 thư mục»), luôn nằm trên một dòng, không tràn chữ trên màn hình hẹp, và được rộng hơn nút «Huỷ». Trình đọc màn hình vẫn đọc đầy đủ «Chọn N thư mục này để xoá».
+* Chữ đỏ của các nút «Xoá» dạng chữ (thanh chọn nhiều, menu ba chấm) đậm hơn nữa nên vẫn dễ đọc cả khi rê chuột và khi nhấn.
+* Kỹ thuật: token --select-* (tách khỏi --accent), --btn-danger-ink #922B21, cleanupChooseLabel trong folder-cleanup.js.
+
 [0.2.13]
 * Tải nhiều ảnh một lần: trong một thư mục, bấm «Chọn», đánh dấu từ hai ảnh trở lên rồi bấm «Tải ZIP» ở thanh dưới đáy. App gom các ảnh đó thành một tệp ZIP mang tên thư mục, xếp đúng thứ tự đang thấy trên màn hình, và báo «Đang tạo tệp ZIP N ảnh». Mỗi lần tải được tối đa 2000 ảnh. Nếu kho ảnh không phản hồi, app báo «Kho ảnh không phản hồi, thử lại sau.», vẫn ở nguyên màn đó và giữ các ảnh đang chọn.
 * Tên tệp tải về giờ thêm đuôi «_new» trước phần mở rộng (ví dụ «balo da_new.jpg»), khi tải từng ảnh lẫn khi tải trong tệp ZIP, để dễ phân biệt với ảnh gốc. Hai ảnh trùng tên trong cùng một ZIP được đánh số «(2)», không ghi đè nhau.
