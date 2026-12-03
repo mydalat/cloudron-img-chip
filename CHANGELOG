@@ -1,3 +1,10 @@
+[0.2.13]
+* Tải nhiều ảnh một lần: trong một thư mục, bấm «Chọn», đánh dấu từ hai ảnh trở lên rồi bấm «Tải ZIP» ở thanh dưới đáy. App gom các ảnh đó thành một tệp ZIP mang tên thư mục, xếp đúng thứ tự đang thấy trên màn hình, và báo «Đang tạo tệp ZIP N ảnh». Mỗi lần tải được tối đa 2000 ảnh. Nếu kho ảnh không phản hồi, app báo «Kho ảnh không phản hồi, thử lại sau.», vẫn ở nguyên màn đó và giữ các ảnh đang chọn.
+* Tên tệp tải về giờ thêm đuôi «_new» trước phần mở rộng (ví dụ «balo da_new.jpg»), khi tải từng ảnh lẫn khi tải trong tệp ZIP, để dễ phân biệt với ảnh gốc. Hai ảnh trùng tên trong cùng một ZIP được đánh số «(2)», không ghi đè nhau.
+* Nút «Dọn» ở màn Thư mục giúp xoá thư mục cũ theo thời gian: chọn «Tất cả», «Cũ hơn 5 ngày» hoặc «Cũ hơn 1 tuần», xem trước số thư mục và số ảnh sẽ mất, rồi bấm «Chọn các thư mục này». App đánh dấu sẵn đúng các thư mục đó, và vẫn phải giữ nút để xoá như trước.
+* Nút đổi sang màu navy của thương hiệu: nút chính màu navy có bóng nhẹ, nút phụ màu xám sáng, nút «Giữ để xoá» màu đỏ nổi, chữ «Xoá» màu đỏ đậm hơn cho dễ đọc. Nút bị tắt hiện màu xám nhạt thay vì mờ đi. Khi dùng bàn phím, nút đang chọn có viền trắng và navy rõ ràng, kể cả trên thanh chọn nhiều nền tối. Cỡ nút giữ nguyên.
+* Kỹ thuật: thêm POST /api/zips (vé dùng một lần, tối đa 2 ZIP cùng lúc) và GET /api/zips/<vé> phát ZIP thẳng từ S3, trả 502 s3_unavailable khi S3 hỏng trước ảnh đầu; tải ZIP qua iframe ẩn; token --btn-* cho nút; sửa .claude/settings.json.
+
 [0.2.12]
 * Xoá thư mục: thanh dưới đáy báo xong ngay khi các thư mục đang xoá biến mất khỏi màn hình (con số «Đang xoá N thư mục…» chỉ đếm thư mục còn lại), không còn đứng ở «Đang xoá» thừa trong lúc chờ máy chủ trả lời; kết quả chỉ báo một lần.
 
