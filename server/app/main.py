@@ -38,7 +38,7 @@ from .jobqueue import JobQueue, default_executor
 from .storage import Storage
 from .uploads import HEADER_ALLOWANCE, BadUpload, ClientGone, UploadTooLarge, receive_file
 from .views import folder_view, item_view
-from .zips import ZIP_MAX_ITEMS, Entry, ZipResponse, Zips, unique_names, zip_chunks
+from .zips import ZIP_MAX_ITEMS, Entry, ZipResponse, Zips, ZipUnavailable, unique_names, zip_chunks
 
 log = logging.getLogger("img.api")
 
@@ -69,6 +69,7 @@ class ApiError(Exception):
 NOT_FOUND = ApiError(404, "not_found", "Không tìm thấy.")
 FOLDER_GONE = ApiError(404, "not_found", "Thư mục không còn, có thể vừa bị xoá.")
 ZIP_BUSY = ApiError(429, "busy", "Đang có lượt tải ZIP khác, thử lại sau ít phút.")
+ZIP_S3_DOWN = ApiError(502, "s3_unavailable", "Kho ảnh không phản hồi, thử lại sau.")
 S3_MISSING = ApiError(503, "s3_not_configured", "Chưa cấu hình S3: đặt S3_ENDPOINT, S3_BUCKET trong env.sh và key bằng cloudron env set.")
 
 
@@ -592,7 +593,10 @@ def create_app(
         ticket = zips.claim(token)
         if ticket is None:
             raise NOT_FOUND
-        return ZipResponse(zip_chunks(st, ticket.entries), ticket.filename, zips.release)
+        try:
+            return ZipResponse(zip_chunks(st, ticket.entries), ticket.filename, zips.release)
+        except ZipUnavailable:
+            raise ZIP_S3_DOWN from None  # the slot is back; the hidden frame shows this message
 
     @app.get("/api/events")
     async def events(request: Request) -> StreamingResponse:

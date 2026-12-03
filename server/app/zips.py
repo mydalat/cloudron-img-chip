@@ -50,6 +50,10 @@ class Ticket:
     expires: float
 
 
+class ZipUnavailable(Exception):
+    """S3 failed before the archive's first byte: no header has gone out, so the request can still answer with an error."""
+
+
 class ZipStopped(Exception):
     """The archive stopped partway. Carries no detail of the S3 error: uvicorn prints the traceback of what ends a response."""
 
@@ -168,15 +172,29 @@ def zip_chunks(storage: Storage, entries: list[Entry]) -> Iterator[bytes]:
 
 class ZipResponse(StreamingResponse):
     """Streams zip_chunks from the threadpool. Whatever ends the response (done, S3 error, the browser leaving), the S3 body
-    is closed and on_close runs: Starlette does not close the body iterator itself."""
+    is closed and on_close runs: Starlette does not close the body iterator itself.
+
+    The first chunk is read before the response exists (the endpoint runs in the threadpool): it opens the first image, so
+    S3 being down before anything is sent raises ZipUnavailable, after on_close, instead of sending an empty 200."""
 
     def __init__(self, chunks: Iterator[bytes], filename: str, on_close: Callable[[], None]) -> None:
         self._chunks, self._on_close = chunks, on_close
+        try:
+            self._first = next(chunks, b"")
+        except Exception as exc:
+            log.warning("zip not started: %s", type(exc).__name__)  # the type only, as below
+            try:
+                chunks.close()
+            finally:
+                on_close()
+            raise ZipUnavailable from None
         super().__init__(self._body(), media_type="application/zip", headers={
             "Content-Disposition": content_disposition(filename), "Cache-Control": "no-store", "X-Accel-Buffering": "no",
         })
 
     async def _body(self) -> AsyncIterator[bytes]:
+        if self._first:
+            yield self._first
         while True:
             try:
                 chunk = await run_in_threadpool(next, self._chunks, None)

@@ -210,17 +210,32 @@ def test_a_browser_leaving_midway_frees_the_slot_and_closes_s3(client, monkeypat
     assert client.app.state.zips.active == 0
 
 
-def test_an_s3_failure_stops_the_archive_without_naming_bucket_or_key(client, monkeypatch, caplog):
+def denied(self, k):
+    raise ClientError({"Error": {"Code": "AccessDenied", "Message": f"denied on {BUCKET}/{k}", "BucketName": BUCKET}}, "GetObject")
+
+
+def test_s3_down_before_the_first_image_answers_an_error_not_an_empty_file(client, monkeypatch, caplog):
+    f, items = three(client)
+    ids = [i["id"] for i in items]
+    url = post(client, f["id"], ids).json()["url"]
+    assert post(client, f["id"], ids).status_code == 201  # both slots taken
+    monkeypatch.setattr(Storage, "open", denied)
+    caplog.set_level(logging.DEBUG)
+    r = client.get(url)
+    assert (r.status_code, r.json()) == (502, {"error": "s3_unavailable", "message": "Kho ảnh không phản hồi, thử lại sau."})
+    assert "zip not started: ClientError" in caplog.text
+    assert BUCKET not in caplog.text and items[0]["key"] not in caplog.text and "denied" not in caplog.text
+    assert client.app.state.zips.active == 0
+    assert post(client, f["id"], ids).status_code == 201  # the failed download gave its slot back
+
+
+def test_an_s3_failure_after_the_first_image_stops_the_archive_without_naming_bucket_or_key(client, monkeypatch, caplog):
     f, items = three(client)
     url = post(client, f["id"], [i["id"] for i in items]).json()["url"]
-    key = items[0]["key"]
-
-    def broken(self, k):
-        raise ClientError({"Error": {"Code": "AccessDenied", "Message": f"denied on {BUCKET}/{k}", "BucketName": BUCKET}},
-                          "GetObject")
-
-    monkeypatch.setattr(Storage, "open", broken)
-    caplog.set_level(logging.DEBUG)
+    key = items[1]["key"]
+    original = Storage.open
+    monkeypatch.setattr(Storage, "open", lambda self, k: original(self, k) if k == items[0]["key"] else denied(self, k))
+    caplog.set_level(logging.DEBUG, logger="img")  # botocore's own debug log of the first image is off in the app
     with pytest.raises(zips.ZipStopped) as info:
         client.get(url)
     shown = caplog.text + "".join(traceback.format_exception(info.value))  # what uvicorn would print
