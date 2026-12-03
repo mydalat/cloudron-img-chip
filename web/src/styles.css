@@ -229,6 +229,14 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .check input:indeterminate + span::after { left: 50%; top: 50%; width: 12px; height: 2.5px; margin: -1.25px 0 0 -6px; border: 0; border-radius: 2px; background: #fff; opacity: 1; transform: none; }
 .check input:disabled + span { opacity: .5; }
 .check input:disabled { cursor: default; }
+/* Tương phản cao: bóng đổ bị bỏ và màu bị ép, nên ô tự vẽ dùng màu hệ thống tường minh (tắt ép màu chỉ trên ô) */
+@media (forced-colors: active) {
+  .check span { forced-color-adjust: none; background: Canvas; border-color: CanvasText; }
+  .check input:checked + span, .check.ticked span, .check input:indeterminate + span { background: Highlight; border-color: CanvasText; }
+  .check span::after { border-color: HighlightText; }
+  .check input:indeterminate + span::after { background-color: HighlightText; }
+  .check input:focus-visible + span { outline: 2px solid Highlight; outline-offset: 2px; }
+}
 .menu-wrap { position: relative; }
 .menu { position: absolute; right: 0; top: 40px; z-index: 6; min-width: 150px; padding: 6px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px rgba(16,24,40,.14); transform-origin: top right; animation: menu 160ms var(--ease-out); }
 @keyframes menu { from { opacity: 0; transform: scale(0.96) translateY(-4px); } }
