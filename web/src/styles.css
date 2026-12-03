@@ -32,6 +32,7 @@
   --btn-secondary-hover: #E1E3E8;
   --btn-secondary-active: #D1D3DB;
   --btn-danger-face: #C0392B;
+  --btn-danger-ink: #922B21; /* text-only danger: 5.43:1 on the pressed face #D1D3DB, #C0392B drops to 3.64 */
   --btn-danger-shade: rgba(17,17,25,.14);
   --btn-danger-shadow: rgba(192,57,43,.95);
   --btn-sheen: inset 0 1px 0 rgba(255,255,255,.33);
@@ -119,7 +120,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   --button-ink: var(--btn-on-primary);
   --button-lift: var(--btn-sheen), var(--btn-drop) var(--btn-primary-shadow);
 }
-.btn.danger, .icon-btn.danger { --button-ink: var(--btn-danger-face); }
+.btn.danger, .icon-btn.danger { --button-ink: var(--btn-danger-ink); }
 .btn.active { --button-face: var(--btn-secondary-active); --button-edge: var(--btn-disabled-ink); }
 .icon-btn::after { content: ""; position: absolute; inset: -4px; }
 .icon-btn { position: relative; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 11px; }
