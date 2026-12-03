@@ -525,6 +525,59 @@
             "creationDate": "Wed, 02 Dec 2026 03:14:38 GMT",
             "ts": "Wed, 02 Dec 2026 03:14:38 GMT",
             "publishState": "published"
+        },
+        "0.2.13": {
+            "manifest": {
+                "id": "vn.chip.img",
+                "title": "img.chip",
+                "author": "mydalat",
+                "tagline": "Remove AI watermarks and AI metadata from images",
+                "description": "Internal tool that removes visible AI watermarks (MI-GAN inpainting) and AI provenance metadata (C2PA, EXIF/XMP, IPTC)\nfrom images with [remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks). Results are stored in an S3 bucket;\noriginals never leave the app's scratch area and are deleted as soon as a job ends.\n",
+                "changelog": "* Tải nhiều ảnh một lần: trong một thư mục, bấm «Chọn», đánh dấu từ hai ảnh trở lên rồi bấm «Tải ZIP» ở thanh dưới đáy. App gom các ảnh đó thành một tệp ZIP mang tên thư mục, xếp đúng thứ tự đang thấy trên màn hình, và báo «Đang tạo tệp ZIP N ảnh». Mỗi lần tải được tối đa 2000 ảnh. Nếu kho ảnh không phản hồi, app báo «Kho ảnh không phản hồi, thử lại sau.», vẫn ở nguyên màn đó và giữ các ảnh đang chọn.\n* Tên tệp tải về giờ thêm đuôi «_new» trước phần mở rộng (ví dụ «balo da_new.jpg»), khi tải từng ảnh lẫn khi tải trong tệp ZIP, để dễ phân biệt với ảnh gốc. Hai ảnh trùng tên trong cùng một ZIP được đánh số «(2)», không ghi đè nhau.\n* Nút «Dọn» ở màn Thư mục giúp xoá thư mục cũ theo thời gian: chọn «Tất cả», «Cũ hơn 5 ngày» hoặc «Cũ hơn 1 tuần», xem trước số thư mục và số ảnh sẽ mất, rồi bấm «Chọn các thư mục này». App đánh dấu sẵn đúng các thư mục đó, và vẫn phải giữ nút để xoá như trước.\n* Nút đổi sang màu navy của thương hiệu: nút chính màu navy có bóng nhẹ, nút phụ màu xám sáng, nút «Giữ để xoá» màu đỏ nổi, chữ «Xoá» màu đỏ đậm hơn cho dễ đọc. Nút bị tắt hiện màu xám nhạt thay vì mờ đi. Khi dùng bàn phím, nút đang chọn có viền trắng và navy rõ ràng, kể cả trên thanh chọn nhiều nền tối. Cỡ nút giữ nguyên.\n* Kỹ thuật: thêm POST /api/zips (vé dùng một lần, tối đa 2 ZIP cùng lúc) và GET /api/zips/<vé> phát ZIP thẳng từ S3, trả 502 s3_unavailable khi S3 hỏng trước ảnh đầu; tải ZIP qua iframe ẩn; token --btn-* cho nút; sửa .claude/settings.json.\n",
+                "postInstallMessage": "The app starts without S3 keys and shows \"S3 not configured\" until they are set:\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN S3_ACCESS_KEY=<access key> S3_SECRET_KEY=<secret key>\n```\n\nNon-secret settings (endpoint, bucket, limits) live in `/app/data/env.sh`. Restart the app after editing it.\n",
+                "icon": "file://logo.png",
+                "version": "0.2.13",
+                "upstreamVersion": "0.78.0",
+                "healthCheckPath": "/api/health",
+                "httpPort": 8000,
+                "addons": {
+                    "localstorage": {
+                        "sqlite": {
+                            "paths": [
+                                "/app/data/db/app.db"
+                            ]
+                        }
+                    },
+                    "proxyAuth": {},
+                    "scheduler": {
+                        "cleanup": {
+                            "schedule": "17 * * * *",
+                            "command": "/app/pkg/cleanup-tmp.sh"
+                        }
+                    }
+                },
+                "memoryLimit": 1610612736,
+                "manifestVersion": 2,
+                "minBoxVersion": "10.0.0",
+                "tags": [
+                    "image",
+                    "ai",
+                    "privacy"
+                ],
+                "packagerName": "mydalat",
+                "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "website": "https://github.com/wiltodelta/remove-ai-watermarks",
+                "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
+                "packageUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "mediaLinks": [
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folder.webp",
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folders.webp"
+                ],
+                "dockerImage": "ghcr.io/mydalat/cloudron-img-chip@sha256:1bf85edf312b2062700d3e04a453eac04743204d6b6d9351161a7ca8ea9487a3"
+            },
+            "creationDate": "Thu, 03 Dec 2026 05:20:28 GMT",
+            "ts": "Thu, 03 Dec 2026 05:20:28 GMT",
+            "publishState": "published"
         }
     }
 }
