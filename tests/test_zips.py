@@ -3,9 +3,11 @@
 import asyncio
 import contextlib
 import io
+import json
 import logging
 import traceback
 import zipfile
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import boto3
@@ -20,15 +22,8 @@ from tests.s3 import BUCKET
 from tests.test_api import ORIGIN, client, folder  # noqa: F401 - client is a fixture
 
 
-@pytest.mark.parametrize(("name", "expected"), [
-    ("chip.png", "chip_new.png"),
-    ("chip", "chip_new"),
-    (".png", ".png_new"),
-    ("ảnh balo da.v2.jpg", "ảnh balo da.v2_new.jpg"),
-    ("chip_new.png", "chip_new_new.png"),
-    ("bản.thảo-rất-dài-quá-mức", "bản.thảo-rất-dài-quá-mức_new"),
-    ("a.", "a._new"),
-])
+# shared with web/src/folder-cleanup.test.js, so the name of a single download matches what the browser expects
+@pytest.mark.parametrize(("name", "expected"), json.loads((Path(__file__).parent / "download-name-cases.json").read_text("utf-8")))
 def test_download_name(name, expected):
     assert main.download_name(name) == expected
 
@@ -73,7 +68,7 @@ def test_zip_has_every_image_byte_for_byte_with_unique_new_names(client):
     f, items = three(client)
     other = folder(client, "Khác")
     stranger = add_item(client, other["id"], "lạ.png", b"z", "2026-12-05T10:00:00.000Z")
-    r = post(client, f["id"], [i["id"] for i in items] + [stranger["id"], "i_missing"])
+    r = post(client, f["id"], [i["id"] for i in reversed(items)] + [stranger["id"], "i_missing", items[0]["id"]])
     assert r.status_code == 201, r.text
     ticket = r.json()
     assert ticket["count"] == 3 and ticket["size"] == sum(len(i["data"]) for i in items)
@@ -86,7 +81,7 @@ def test_zip_has_every_image_byte_for_byte_with_unique_new_names(client):
     with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
         assert zf.testzip() is None
         infos = zf.infolist()
-        # grid order, newest first; "Chip.PNG" and "chip.png" collide ignoring case
+        # the order the ids came in (a repeat ignored); "Chip.PNG" and "chip.png" collide ignoring case
         assert [i.filename for i in infos] == ["khác_new.png", "Chip_new.PNG", "chip_new (2).png"]
         assert all(i.compress_type == zipfile.ZIP_STORED for i in infos)
         assert infos[0].date_time == (2026, 12, 3, 10, 0, 0)
@@ -94,6 +89,15 @@ def test_zip_has_every_image_byte_for_byte_with_unique_new_names(client):
         for name, item in by_name.items():
             assert zf.read(name) == item["data"]
     assert client.app.state.zips.active == 0
+
+
+def test_zip_entries_follow_the_order_of_the_ids(client):
+    f, items = three(client)
+    order = [items[1], items[0], items[2]]
+    url = post(client, f["id"], [i["id"] for i in order]).json()["url"]
+    with zipfile.ZipFile(io.BytesIO(client.get(url).content)) as zf:
+        assert [i.filename for i in zf.infolist()] == ["Chip_new.PNG", "chip_new (2).png", "khác_new.png"]
+        assert [zf.read(i) for i in zf.namelist()] == [i["data"] for i in order]
 
 
 def test_zip_requests_are_checked(client):
@@ -161,7 +165,7 @@ def test_an_unused_ticket_expires_after_ten_minutes_and_frees_its_slot(client, m
 
 def test_an_image_deleted_meanwhile_is_left_out(client):
     f, items = three(client)
-    url = post(client, f["id"], [i["id"] for i in items]).json()["url"]
+    url = post(client, f["id"], [i["id"] for i in reversed(items)]).json()["url"]
     boto3.client("s3", region_name="us-east-1").delete_object(Bucket=BUCKET, Key=items[1]["key"])
     with zipfile.ZipFile(io.BytesIO(client.get(url).content)) as zf:
         assert [i.filename for i in zf.infolist()] == ["khác_new.png", "chip_new (2).png"]  # names fixed with the ticket

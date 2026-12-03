@@ -575,8 +575,8 @@ def create_app(
         """A ticket for one archive of images of one folder; ids of other folders are left out. Sends nothing yet."""
         storage()
         folder = folder_or_404(body.folder_id)
-        wanted = set(body.ids)
-        items = [i for i in state["db"].list_items(folder["id"]) if i["id"] in wanted]  # grid order: newest first
+        by_id = {i["id"]: i for i in state["db"].list_items(folder["id"])}
+        items = [by_id[i] for i in dict.fromkeys(body.ids) if i in by_id]  # the order the client shows them in
         if not items:
             raise ApiError(404, "not_found", "Các ảnh đã chọn không còn.")
         names = unique_names([download_name(i["name"]) for i in items])
