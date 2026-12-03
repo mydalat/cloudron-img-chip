@@ -5,8 +5,9 @@ const DAYS = { all: 0, '5d': 5, '7d': 7 };
 
 export const CLEANUP_RANGES = [
   { value: 'all', label: 'Tất cả' },
-  { value: '5d', label: 'Cũ hơn 5 ngày' },
-  { value: '7d', label: 'Cũ hơn 1 tuần' },
+  // Visible labels stay short so each fits on one line in a 375 px modal; screen readers hear the full range.
+  { value: '5d', label: 'Hơn 5 ngày', ariaLabel: 'Cũ hơn 5 ngày' },
+  { value: '7d', label: 'Hơn 1 tuần', ariaLabel: 'Cũ hơn 1 tuần' },
 ];
 
 // A folder's age runs from its newest image, or from its creation when it has none. "Older than N days" means that time

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cleanupChooseLabel, cleanupIds, cleanupText } from './folder-cleanup.js';
+import { CLEANUP_RANGES, cleanupChooseLabel, cleanupIds, cleanupText } from './folder-cleanup.js';
 import { downloadName, zipErrorMessage } from './download-name.js';
 
 const now = Date.parse('2026-12-10T12:00:00.000Z');
@@ -54,4 +54,10 @@ test('cleanup button names the count in a short label and the full action for sc
   assert.deepEqual(cleanupChooseLabel(3), { label: 'Chọn 3 thư mục', aria: 'Chọn 3 thư mục này để xoá' });
   assert.deepEqual(cleanupChooseLabel(128), { label: 'Chọn 128 thư mục', aria: 'Chọn 128 thư mục này để xoá' });
   assert.equal(cleanupChooseLabel(0).label, 'Chọn thư mục');
+});
+
+test('range labels are short on screen and full for screen readers', () => {
+  assert.deepEqual(CLEANUP_RANGES.map(r => [r.label, r.ariaLabel]), [
+    ['Tất cả', undefined], ['Hơn 5 ngày', 'Cũ hơn 5 ngày'], ['Hơn 1 tuần', 'Cũ hơn 1 tuần'],
+  ]);
 });
