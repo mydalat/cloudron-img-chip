@@ -1,0 +1,193 @@
+"""ZIP downloads: "_new" names, one archive per folder selection streamed from S3, two archives at a time."""
+
+import asyncio
+import contextlib
+import io
+import zipfile
+from urllib.parse import parse_qs, urlparse
+
+import boto3
+import pytest
+
+import app.main as main
+import app.zips as zips
+from app.db import Database, new_id
+from app.storage import Storage
+from tests.s3 import BUCKET
+from tests.test_api import ORIGIN, client, folder  # noqa: F401 - client is a fixture
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("chip.png", "chip_new.png"),
+    ("chip", "chip_new"),
+    (".png", ".png_new"),
+    ("ảnh balo da.v2.jpg", "ảnh balo da.v2_new.jpg"),
+    ("chip_new.png", "chip_new_new.png"),
+    ("bản.thảo-rất-dài-quá-mức", "bản.thảo-rất-dài-quá-mức_new"),
+    ("a.", "a._new"),
+])
+def test_download_name(name, expected):
+    assert main.download_name(name) == expected
+
+
+def test_unique_names_ignore_case_and_normalization():
+    names = ["chip_new.png", "CHIP_new.png", "chip_new.png", "chip_new (2).png", "Ảnh_new", "A\u0309nh_new"]
+    assert zips.unique_names(names) == [
+        "chip_new.png", "CHIP_new (2).png", "chip_new (3).png", "chip_new (2) (2).png", "Ảnh_new", "A\u0309nh_new (2)"]
+
+
+def add_item(client, folder_id, name, data, created_at):
+    db = Database(client.settings.db_path)
+    item_id = new_id("i")
+    key = f"p/{folder_id}/{item_id}.png"
+    boto3.client("s3", region_name="us-east-1").put_object(Bucket=BUCKET, Key=key, Body=data)
+    db.insert_item({"id": item_id, "folder_id": folder_id, "name": name, "s3_key": key, "thumb_key": key + ".thumb",
+                    "size": len(data), "width": 1, "height": 1, "signals": "[]", "created_at": created_at})
+    return {"id": item_id, "key": key, "data": data}
+
+
+def three(client, name="Bộ ảnh"):
+    f = folder(client, name)
+    items = [add_item(client, f["id"], n, bytes([i]) * (1000 + i), f"2026-12-0{i + 1}T10:00:00.000Z")
+             for i, n in enumerate(["chip.png", "Chip.PNG", "khác.png"])]
+    return f, items
+
+
+def post(client, folder_id, ids, headers=ORIGIN):
+    return client.post("/api/zips", json={"folder_id": folder_id, "ids": ids}, headers=headers)
+
+
+def test_single_download_gets_the_new_name(client):
+    f = folder(client)
+    item = add_item(client, f["id"], "balo da nâu.png", b"x", "2026-12-01T10:00:00.000Z")
+    r = client.get(f"/api/items/{item['id']}/download", follow_redirects=False)
+    disposition = parse_qs(urlparse(r.headers["location"]).query)["response-content-disposition"][0]
+    assert "filename*=UTF-8''balo%20da%20n%C3%A2u_new.png" in disposition
+    assert Database(client.settings.db_path).get_items([item["id"]])[0]["name"] == "balo da nâu.png"
+
+
+def test_zip_has_every_image_byte_for_byte_with_unique_new_names(client):
+    f, items = three(client)
+    other = folder(client, "Khác")
+    stranger = add_item(client, other["id"], "lạ.png", b"z", "2026-12-05T10:00:00.000Z")
+    r = post(client, f["id"], [i["id"] for i in items] + [stranger["id"], "i_missing"])
+    assert r.status_code == 201, r.text
+    ticket = r.json()
+    assert ticket["count"] == 3 and ticket["size"] == sum(len(i["data"]) for i in items)
+    assert ticket["url"].startswith("/api/zips/")
+    r = client.get(ticket["url"])
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/zip" and r.headers["cache-control"] == "no-store"
+    assert r.headers["x-accel-buffering"] == "no"
+    assert "filename*=UTF-8''B%E1%BB%99%20%E1%BA%A3nh_new.zip" in r.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.testzip() is None
+        infos = zf.infolist()
+        # grid order, newest first; "Chip.PNG" and "chip.png" collide ignoring case
+        assert [i.filename for i in infos] == ["khác_new.png", "Chip_new.PNG", "chip_new (2).png"]
+        assert all(i.compress_type == zipfile.ZIP_STORED for i in infos)
+        assert infos[0].date_time == (2026, 12, 3, 10, 0, 0)
+        by_name = dict(zip([i.filename for i in infos], reversed(items), strict=True))
+        for name, item in by_name.items():
+            assert zf.read(name) == item["data"]
+    assert client.app.state.zips.active == 0
+
+
+def test_zip_requests_are_checked(client):
+    f, items = three(client)
+    ids = [i["id"] for i in items]
+    assert post(client, f["id"], ids, headers={}).status_code == 403
+    r = post(client, "f_missing", ids)
+    assert (r.status_code, r.json()["error"]) == (404, "not_found")
+    r = post(client, f["id"], ["i_missing"])
+    assert (r.status_code, r.json()["message"]) == (404, "Các ảnh đã chọn không còn.")
+    for bad in ([], ["i_x"] * 2001):
+        r = post(client, f["id"], bad)
+        assert (r.status_code, r.json()["error"]) == (422, "invalid")
+    assert post(client, f["id"], ["i_x"] * 2000).status_code == 404  # 2000 is allowed
+    assert client.get("/api/zips/unknown").status_code == 404
+
+
+def test_two_archives_at_a_time(client):
+    f, items = three(client)
+    url = post(client, f["id"], [items[0]["id"]]).json()["url"]
+    state = client.app.state.zips
+    assert state.acquire() and state.acquire()
+    try:
+        r = post(client, f["id"], [items[0]["id"]])
+        assert (r.status_code, r.json()["error"]) == (429, "busy")
+        assert "thử lại" in r.json()["message"]
+        r = client.get(url)
+        assert (r.status_code, r.json()["error"]) == (429, "busy")
+    finally:
+        state.release()
+        state.release()
+    assert client.get(url).status_code == 200
+
+
+def test_ticket_expires_after_ten_minutes(client, monkeypatch):
+    f, items = three(client)
+    url = post(client, f["id"], [items[0]["id"]]).json()["url"]
+    t = zips.clock()
+    monkeypatch.setattr(zips, "clock", lambda: t + zips.TICKET_SECONDS + 1)
+    assert client.get(url).status_code == 404
+
+
+def test_an_image_deleted_meanwhile_is_left_out(client):
+    f, items = three(client)
+    url = post(client, f["id"], [i["id"] for i in items]).json()["url"]
+    boto3.client("s3", region_name="us-east-1").delete_object(Bucket=BUCKET, Key=items[1]["key"])
+    with zipfile.ZipFile(io.BytesIO(client.get(url).content)) as zf:
+        assert [i.filename for i in zf.infolist()] == ["khác_new.png", "chip_new (2).png"]  # names fixed with the ticket
+
+
+def test_a_browser_leaving_midway_frees_the_slot_and_closes_s3(client, monkeypatch):
+    f, items = three(client)
+    url = post(client, f["id"], [i["id"] for i in items]).json()["url"]
+    opened, closed = [], []
+    original = Storage.open
+
+    def tracked(self, key):
+        body = original(self, key)
+        opened.append(key)
+        real_close = body.close
+        body.close = lambda: (closed.append(key), real_close())
+        return body
+
+    monkeypatch.setattr(Storage, "open", tracked)
+    sent = []
+
+    async def receive():
+        if not sent:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await asyncio.sleep(0.05)
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body" and message.get("body"):
+            if sent:
+                raise OSError("browser gone")
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1", "method": "GET",
+             "scheme": "http", "path": url, "raw_path": url.encode(), "query_string": b"", "root_path": "",
+             "headers": [(b"host", b"testserver")], "client": ("127.0.0.1", 1), "server": ("testserver", 80)}
+    with contextlib.suppress(Exception):
+        asyncio.run(client.app(scope, receive, send))
+    assert sent and sent[0]["status"] == 200
+    assert opened and len(opened) < 3  # stopped before the end
+    assert closed == opened
+    assert client.app.state.zips.active == 0
+
+
+def test_an_s3_failure_stops_the_archive_and_frees_the_slot(client, monkeypatch):
+    f, items = three(client)
+    url = post(client, f["id"], [i["id"] for i in items]).json()["url"]
+
+    def broken(self, key):
+        raise OSError("S3 down")
+
+    monkeypatch.setattr(Storage, "open", broken)
+    with pytest.raises(OSError):
+        client.get(url)
+    assert client.app.state.zips.active == 0

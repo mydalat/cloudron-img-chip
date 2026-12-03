@@ -7,6 +7,7 @@ display name and folder name as metadata (percent-encoded: S3 metadata is ASCII)
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import boto3
@@ -97,6 +98,10 @@ class Storage:
     def delete_quick(self, key: str) -> None:
         """delete() with short timeouts and one retry, for bulk deletes."""
         self.delete_client.delete_object(Bucket=self.bucket, Key=key, VersionId="null")
+
+    def open(self, key: str) -> Any:
+        """The object's body, to read in chunks (iter_chunks) and close."""
+        return self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
 
     def presign(self, key: str, download_name: str | None = None) -> str:
         params = {"Bucket": self.bucket, "Key": key}

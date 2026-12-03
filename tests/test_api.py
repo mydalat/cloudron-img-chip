@@ -148,7 +148,7 @@ def test_full_flow_upload_rename_download_delete(client):
 
     assert r.status_code == 302
     disposition = parse_qs(urlparse(r.headers["location"]).query)["response-content-disposition"][0]
-    assert "filename*=UTF-8''balo%20da%20n%C3%A2u.png" in disposition
+    assert "filename*=UTF-8''balo%20da%20n%C3%A2u_new.png" in disposition
 
     assert client.post("/api/items/rename", json={"items": [{"id": "i_missing", "name": "x"}]}, headers=ORIGIN).status_code == 404
     r = client.post("/api/items/delete", json={"ids": [item["id"]]}, headers=ORIGIN)

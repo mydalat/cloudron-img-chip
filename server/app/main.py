@@ -38,6 +38,7 @@ from .jobqueue import JobQueue, default_executor
 from .storage import Storage
 from .uploads import HEADER_ALLOWANCE, BadUpload, ClientGone, UploadTooLarge, receive_file
 from .views import folder_view, item_view
+from .zips import ZIP_MAX_ITEMS, Entry, ZipResponse, Zips, unique_names, zip_chunks
 
 log = logging.getLogger("img.api")
 
@@ -67,6 +68,7 @@ class ApiError(Exception):
 
 NOT_FOUND = ApiError(404, "not_found", "Không tìm thấy.")
 FOLDER_GONE = ApiError(404, "not_found", "Thư mục không còn, có thể vừa bị xoá.")
+ZIP_BUSY = ApiError(429, "busy", "Đang có lượt tải ZIP khác, thử lại sau ít phút.")
 S3_MISSING = ApiError(503, "s3_not_configured", "Chưa cấu hình S3: đặt S3_ENDPOINT, S3_BUCKET trong env.sh và key bằng cloudron env set.")
 
 
@@ -78,6 +80,14 @@ def clean_name(raw: str) -> str:
         stem, dot, ext = name.rpartition(".")
         name = (stem[: NAME_MAX - len(ext) - 1] + "." + ext) if dot and len(ext) <= 10 else name[:NAME_MAX]
     return name
+
+
+def download_name(name: str) -> str:
+    """Name a downloaded file gets: "_new" before the extension ("chip.png" -> "chip_new.png"), or at the end without one."""
+    stem, dot, ext = name.rpartition(".")
+    if dot and stem and ext and len(ext) <= 10:
+        return f"{stem}_new.{ext}"
+    return f"{name}_new"
 
 
 def valid_name(raw: Any) -> str:
@@ -116,6 +126,11 @@ class FoldersDeleteIn(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=FOLDERS_MAX)
 
 
+class ZipIn(BaseModel):
+    folder_id: str
+    ids: list[str] = Field(min_length=1, max_length=ZIP_MAX_ITEMS)
+
+
 def create_app(
     settings: Settings | None = None,
     resources: Resources | None = None,
@@ -125,6 +140,7 @@ def create_app(
     receiving: collections.Counter[str] = collections.Counter()  # uploads whose body is arriving, per folder
     receiving_lock = threading.Lock()
     deleting: set[str] = set()  # folders whose images are being removed: no new upload may start in them
+    zips = Zips()
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -201,6 +217,7 @@ def create_app(
         return items
 
     app = FastAPI(title="img.chip", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.zips = zips
     mutating = [Depends(require_origin)]
 
     @app.exception_handler(ApiError)
@@ -551,7 +568,33 @@ def create_app(
     @app.get("/api/items/{item_id}/download")
     def download(item_id: str) -> RedirectResponse:
         item = items_or_404([item_id])[0]
-        return redirect(storage().presign(item["s3_key"], item["name"]), cache=False)
+        return redirect(storage().presign(item["s3_key"], download_name(item["name"])), cache=False)
+
+    @app.post("/api/zips", status_code=201, dependencies=mutating)
+    def create_zip(body: ZipIn) -> dict[str, Any]:
+        """A ticket for one archive of images of one folder; ids of other folders are left out. Sends nothing yet."""
+        storage()
+        folder = folder_or_404(body.folder_id)
+        wanted = set(body.ids)
+        items = [i for i in state["db"].list_items(folder["id"]) if i["id"] in wanted]  # grid order: newest first
+        if not items:
+            raise ApiError(404, "not_found", "Các ảnh đã chọn không còn.")
+        if zips.busy():
+            raise ZIP_BUSY
+        names = unique_names([download_name(i["name"]) for i in items])
+        entries = [Entry(i["id"], i["s3_key"], n, i["created_at"]) for i, n in zip(items, names, strict=True)]
+        token = zips.create(f"{folder['name']}_new.zip", entries)
+        return {"url": f"/api/zips/{token}", "count": len(items), "size": sum(i["size"] for i in items)}
+
+    @app.get("/api/zips/{token}")
+    def get_zip(token: str) -> ZipResponse:
+        ticket = zips.get(token)
+        if ticket is None:
+            raise NOT_FOUND
+        st = storage()
+        if not zips.acquire():
+            raise ZIP_BUSY
+        return ZipResponse(zip_chunks(st, ticket.entries), ticket.filename, zips.release)
 
     @app.get("/api/events")
     async def events(request: Request) -> StreamingResponse:
