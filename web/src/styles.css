@@ -15,6 +15,28 @@
   --dur-fast: 200ms;   /* hover, menu, thoát */
   --dur-ui: 240ms;     /* chuyển trạng thái trên màn */
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 24px rgba(16, 24, 40, 0.06);
+  /* Nút: mặt, viền, bóng theo design system (navy cho hành động chính, neutral cho phụ, đỏ cho xoá) */
+  --btn-primary-face: linear-gradient(180deg, #2F68BC, #144C99);
+  --btn-primary-hover: linear-gradient(180deg, #103E7E, #0C3063);
+  --btn-primary-active: linear-gradient(180deg, #0C3063, #082347);
+  --btn-primary-edge: #0C3063;
+  --btn-primary-shadow: rgba(12,48,99,.95);
+  --btn-on-primary: #FFFFFF;
+  --btn-focus-ring: 0 0 0 1px #FFFFFF, 0 0 0 3px #144C99;
+  --btn-disabled-face: #F2F4F7;
+  --btn-disabled-ink: #A9ABB6;
+  --btn-disabled-edge: #E1E3E8;
+  --btn-secondary-face: linear-gradient(180deg, #F2F4F7, #E1E3E8);
+  --btn-secondary-edge: #D1D3DB;
+  --btn-secondary-ink: #111119;
+  --btn-secondary-hover: #E1E3E8;
+  --btn-secondary-active: #D1D3DB;
+  --btn-danger-face: #C0392B;
+  --btn-danger-shade: rgba(17,17,25,.14);
+  --btn-danger-shadow: rgba(192,57,43,.95);
+  --btn-sheen: inset 0 1px 0 rgba(255,255,255,.33);
+  --btn-drop: 0 3px 4px -1px;
+  --btn-radius: 12px;
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif;
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
@@ -72,13 +94,17 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .upload-mobile.btn { display: none; }
 .tools { display: flex; align-items: center; gap: 8px; }
 
+/* Mỗi biến thể chỉ đặt biến --button-*; trạng thái tắt ghi đè thuộc tính thật nên thắng mọi biến thể */
 .btn, .icon-btn {
-  --button-face: linear-gradient(#e5e5e5, #e2e2e2);
-  --button-hover: #dedede;
-  --button-active: #d9d9d9;
-  background: var(--button-face); border: 1px solid #d6d6d6;
-  box-shadow: 0 1px 0 rgba(0,0,0,.04), inset 0 1px 0 rgba(255,255,255,.55);
-  color: #1d1d1f;
+  --button-face: var(--btn-secondary-face);
+  --button-hover: var(--btn-secondary-hover);
+  --button-active: var(--btn-secondary-active);
+  --button-edge: var(--btn-secondary-edge);
+  --button-ink: var(--btn-secondary-ink);
+  --button-lift: 0 1px 0 rgba(17,17,25,.04), inset 0 1px 0 rgba(255,255,255,.55);
+  background: var(--button-face); border: 1px solid var(--button-edge);
+  box-shadow: var(--button-lift);
+  color: var(--button-ink);
 }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -86,12 +112,15 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   font-weight: 600; font-size: 15px; white-space: nowrap;
 }
 .btn.primary {
-  --button-face: linear-gradient(#1d1d1f, #2a2a2d);
-  --button-hover: #19191b; --button-active: #141416;
-  color: white;
+  --button-face: var(--btn-primary-face);
+  --button-hover: var(--btn-primary-hover);
+  --button-active: var(--btn-primary-active);
+  --button-edge: var(--btn-primary-edge);
+  --button-ink: var(--btn-on-primary);
+  --button-lift: var(--btn-sheen), var(--btn-drop) var(--btn-primary-shadow);
 }
-.btn.danger, .icon-btn.danger, .menu .danger { color: #d93036; }
-.btn.active { --button-face: #d9d9d9; border-color: #aaa; }
+.btn.danger, .icon-btn.danger { --button-ink: var(--btn-danger-face); }
+.btn.active { --button-face: var(--btn-secondary-active); --button-edge: var(--btn-disabled-ink); }
 .icon-btn::after { content: ""; position: absolute; inset: -4px; }
 .icon-btn { position: relative; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 11px; }
 /* In a toolbar an icon button stands beside .btn: same height and corners */
@@ -100,8 +129,15 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   :is(.btn, .icon-btn):not(:disabled):hover { background: var(--button-hover); }
 }
 :is(.btn, .icon-btn):not(:disabled):active { background: var(--button-active); }
-:is(.btn, .icon-btn):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-:is(.btn, .icon-btn):disabled { opacity: .5; cursor: default; transform: none; }
+/* Vòng focus: trắng 1 px rồi navy 3 px, đọc được trên nền sáng lẫn thanh chọn nhiều tối */
+:is(.btn, .icon-btn):focus-visible, .retry-file:focus-within { outline: 0; box-shadow: var(--btn-focus-ring), var(--button-lift); }
+:is(.btn, .icon-btn):disabled {
+  background: var(--btn-disabled-face); color: var(--btn-disabled-ink); border-color: var(--btn-disabled-edge);
+  box-shadow: none; opacity: 1; cursor: default; transform: none;
+}
+@media (forced-colors: active) {
+  :is(.btn, .icon-btn):focus-visible, .retry-file:focus-within { outline: 2px solid Highlight; outline-offset: 2px; }
+}
 
 /* Lưới thư mục */
 .folder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 16px; }
@@ -221,13 +257,14 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .bulk-bar > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .bulk-actions { flex: none; }
 
-.bulk-bar .btn {
+/* Nút phụ trên thanh tối; nút chính giữ mặt navy. Chữ xoá hồng nhạt vì đỏ #C0392B trên nền này dưới 3:1 */
+.bulk-bar .btn:not(.primary) {
   --button-face: linear-gradient(#393b40, #323439);
   --button-hover: #414349; --button-active: #292b30;
-  border-color: rgba(255,255,255,.14); color: white;
-  box-shadow: 0 1px 0 rgba(0,0,0,.04), inset 0 1px 0 rgba(255,255,255,.08);
+  --button-edge: rgba(255,255,255,.14); --button-ink: white;
+  --button-lift: 0 1px 0 rgba(0,0,0,.04), inset 0 1px 0 rgba(255,255,255,.08);
 }
-.bulk-bar .btn.danger { color: #ff989d; }
+.bulk-bar .btn.danger { --button-ink: #ff989d; }
 .bulk-actions { display: flex; gap: 6px; align-items: center; }
 
 .dropzone, .empty { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding: 40px 20px; border-radius: 26px; }
@@ -279,8 +316,12 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 
 /* Giữ để xoá: tô đầy chậm khi giữ, nhả ra thì lùi nhanh */
 .btn.hold {
-  --button-face: linear-gradient(#c92d34, #b1222a); --button-hover: #b1222a; --button-active: #9f1922;
-  color: white;
+  --button-face: linear-gradient(180deg, transparent, var(--btn-danger-shade)), var(--btn-danger-face);
+  --button-hover: linear-gradient(var(--btn-danger-shade), var(--btn-danger-shade)), var(--btn-danger-face);
+  --button-active: linear-gradient(0deg, transparent, var(--btn-danger-shade)), var(--btn-danger-face);
+  --button-edge: var(--btn-danger-face);
+  --button-ink: var(--btn-on-primary);
+  --button-lift: var(--btn-sheen), var(--btn-drop) var(--btn-danger-shadow);
 }
 .hold { touch-action: none; user-select: none; -webkit-touch-callout: none; position: relative; overflow: hidden; }
 .hold-fill { position: absolute; inset: 0; background: #8f1922; transform-origin: left; transform: scaleX(0); transition: transform 200ms var(--ease-out); }
@@ -368,7 +409,6 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .thumb-info .retry-actions { flex-wrap: wrap; margin-top: 8px; }
 .retry-file { position: relative; overflow: hidden; }
 .retry-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
-.retry-file:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .crumbs > div { min-width: 0; }
 @media (max-width: 600px) {
   .qrow.error .retry-actions { grid-column: 2 / -1; flex-wrap: wrap; }

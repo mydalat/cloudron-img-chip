@@ -716,7 +716,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
         onFocus={(e) => { if (!(selecting && sel.size)) e.target.blur(); }}>
         <span><b>{sel.size}</b> ảnh đã chọn</span>
         <div className="bulk-actions">
-          <button className="btn press" aria-label={selected.length > 1 ? `Tải ZIP ${selected.length} ảnh` : 'Tải về'} onClick={() => download(selected)}
+          <button className="btn primary press" aria-label={selected.length > 1 ? `Tải ZIP ${selected.length} ảnh` : 'Tải về'} onClick={() => download(selected)}
             disabled={zipping}><DownloadIcon /> <span className="hide-sm">{selected.length > 1 ? 'Tải ZIP' : 'Tải về'}</span></button>
           <button className="btn press" aria-label="Đổi tên" onClick={() => setModal({ type: 'rename', items: selected })}><EditIcon /> <span className="hide-sm">Đổi tên</span></button>
           <button className="btn danger press" aria-label="Xoá" onClick={() => setModal({ type: 'delete', items: selected })}><TrashIcon /> <span className="hide-sm">Xoá</span></button>
