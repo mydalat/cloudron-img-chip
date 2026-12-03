@@ -3,11 +3,14 @@
 import asyncio
 import contextlib
 import io
+import logging
+import traceback
 import zipfile
 from urllib.parse import parse_qs, urlparse
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 
 import app.main as main
 import app.zips as zips
@@ -108,29 +111,52 @@ def test_zip_requests_are_checked(client):
     assert client.get("/api/zips/unknown").status_code == 404
 
 
-def test_two_archives_at_a_time(client):
+def test_a_ticket_holds_its_slot_so_its_download_is_never_busy(client):
     f, items = three(client)
-    url = post(client, f["id"], [items[0]["id"]]).json()["url"]
+    ids = [items[0]["id"]]
+    first, second = (post(client, f["id"], ids).json()["url"] for _ in range(2))
+    r = post(client, f["id"], ids)  # both slots held by tickets not yet used
+    assert (r.status_code, r.json()["error"]) == (429, "busy")
+    assert "thử lại" in r.json()["message"]
+    assert client.get(second).status_code == 200  # the third request did not take its slot
+    assert client.get(first).status_code == 200
+    assert client.app.state.zips.active == 0
+    assert post(client, f["id"], ids).status_code == 201  # sent archives gave their slots back
+
+
+def test_a_slot_is_held_while_an_archive_is_sent(client):
+    f, items = three(client)
+    ids = [items[0]["id"]]
     state = client.app.state.zips
-    assert state.acquire() and state.acquire()
+    url = post(client, f["id"], ids).json()["url"]
+    assert state.claim(url.rsplit("/", 1)[1]) is not None  # as GET does: the archive is now being sent
     try:
-        r = post(client, f["id"], [items[0]["id"]])
-        assert (r.status_code, r.json()["error"]) == (429, "busy")
-        assert "thử lại" in r.json()["message"]
-        r = client.get(url)
-        assert (r.status_code, r.json()["error"]) == (429, "busy")
+        assert post(client, f["id"], ids).status_code == 201
+        assert post(client, f["id"], ids).status_code == 429
     finally:
         state.release()
-        state.release()
-    assert client.get(url).status_code == 200
+    assert post(client, f["id"], ids).status_code == 201
 
 
-def test_ticket_expires_after_ten_minutes(client, monkeypatch):
+def test_a_ticket_is_used_once(client):
     f, items = three(client)
     url = post(client, f["id"], [items[0]["id"]]).json()["url"]
+    assert client.get(url).status_code == 200
+    r = client.get(url)
+    assert (r.status_code, r.json()["error"]) == (404, "not_found")
+
+
+def test_an_unused_ticket_expires_after_ten_minutes_and_frees_its_slot(client, monkeypatch):
+    f, items = three(client)
+    ids = [items[0]["id"]]
+    url = post(client, f["id"], ids).json()["url"]
+    assert post(client, f["id"], ids).status_code == 201
+    assert post(client, f["id"], ids).status_code == 429
     t = zips.clock()
     monkeypatch.setattr(zips, "clock", lambda: t + zips.TICKET_SECONDS + 1)
     assert client.get(url).status_code == 404
+    assert post(client, f["id"], ids).status_code == 201
+    assert client.app.state.zips.active == 0
 
 
 def test_an_image_deleted_meanwhile_is_left_out(client):
@@ -180,14 +206,20 @@ def test_a_browser_leaving_midway_frees_the_slot_and_closes_s3(client, monkeypat
     assert client.app.state.zips.active == 0
 
 
-def test_an_s3_failure_stops_the_archive_and_frees_the_slot(client, monkeypatch):
+def test_an_s3_failure_stops_the_archive_without_naming_bucket_or_key(client, monkeypatch, caplog):
     f, items = three(client)
     url = post(client, f["id"], [i["id"] for i in items]).json()["url"]
+    key = items[0]["key"]
 
-    def broken(self, key):
-        raise OSError("S3 down")
+    def broken(self, k):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": f"denied on {BUCKET}/{k}", "BucketName": BUCKET}},
+                          "GetObject")
 
     monkeypatch.setattr(Storage, "open", broken)
-    with pytest.raises(OSError):
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(zips.ZipStopped) as info:
         client.get(url)
+    shown = caplog.text + "".join(traceback.format_exception(info.value))  # what uvicorn would print
+    assert "zip stopped: ClientError" in caplog.text
+    assert BUCKET not in shown and key not in shown and "denied" not in shown
     assert client.app.state.zips.active == 0

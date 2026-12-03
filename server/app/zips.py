@@ -50,39 +50,44 @@ class Ticket:
     expires: float
 
 
+class ZipStopped(Exception):
+    """The archive stopped partway. Carries no detail of the S3 error: uvicorn prints the traceback of what ends a response."""
+
+
 class Zips:
-    """Tickets (10 minutes, in memory: the app is one process) and the count of archives being sent."""
+    """The ZIP slots, in memory (the app is one process). A ticket holds a slot from the moment it is made, so the download it
+    promises cannot be refused as busy; the download takes the ticket (one use) and keeps its slot until the archive is sent,
+    fails, or the browser leaves. A ticket not used within 10 minutes expires and gives its slot back."""
 
     def __init__(self, concurrent: int = ZIP_CONCURRENT) -> None:
         self.concurrent = concurrent
-        self.active = 0
-        self._tickets: dict[str, Ticket] = {}
+        self.active = 0  # archives being sent
+        self._tickets: dict[str, Ticket] = {}  # made, not yet used
         self._lock = threading.Lock()
 
-    def busy(self) -> bool:
-        with self._lock:
-            return self.active >= self.concurrent
+    def _drop_expired(self) -> None:
+        t = clock()
+        for old in [k for k, v in self._tickets.items() if v.expires <= t]:
+            del self._tickets[old]
 
-    def create(self, filename: str, entries: list[Entry]) -> str:
-        token = secrets.token_urlsafe(24)
+    def create(self, filename: str, entries: list[Entry]) -> str | None:
+        """A new ticket, or None when every slot is taken by an archive being sent or a ticket not yet used."""
         with self._lock:
-            t = clock()
-            for old in [k for k, v in self._tickets.items() if v.expires <= t]:
-                del self._tickets[old]
-            self._tickets[token] = Ticket(filename, entries, t + TICKET_SECONDS)
-        return token
+            self._drop_expired()
+            if self.active + len(self._tickets) >= self.concurrent:
+                return None
+            token = secrets.token_urlsafe(24)
+            self._tickets[token] = Ticket(filename, entries, clock() + TICKET_SECONDS)
+            return token
 
-    def get(self, token: str) -> Ticket | None:
+    def claim(self, token: str) -> Ticket | None:
+        """Takes the ticket and turns its slot into an archive being sent; call release() when that ends."""
         with self._lock:
-            ticket = self._tickets.get(token)
-            return ticket if ticket is not None and ticket.expires > clock() else None
-
-    def acquire(self) -> bool:
-        with self._lock:
-            if self.active >= self.concurrent:
-                return False
-            self.active += 1
-            return True
+            self._drop_expired()
+            ticket = self._tickets.pop(token, None)
+            if ticket is not None:
+                self.active += 1
+            return ticket
 
     def release(self) -> None:
         with self._lock:
@@ -176,8 +181,8 @@ class ZipResponse(StreamingResponse):
             try:
                 chunk = await run_in_threadpool(next, self._chunks, None)
             except Exception as exc:
-                log.warning("zip stopped: %s", type(exc).__name__)
-                raise
+                log.warning("zip stopped: %s", type(exc).__name__)  # the type only: S3 messages name the bucket and key
+                raise ZipStopped from None
             if chunk is None:
                 return
             yield chunk

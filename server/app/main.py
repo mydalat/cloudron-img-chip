@@ -579,21 +579,19 @@ def create_app(
         items = [i for i in state["db"].list_items(folder["id"]) if i["id"] in wanted]  # grid order: newest first
         if not items:
             raise ApiError(404, "not_found", "Các ảnh đã chọn không còn.")
-        if zips.busy():
-            raise ZIP_BUSY
         names = unique_names([download_name(i["name"]) for i in items])
         entries = [Entry(i["id"], i["s3_key"], n, i["created_at"]) for i, n in zip(items, names, strict=True)]
         token = zips.create(f"{folder['name']}_new.zip", entries)
+        if token is None:
+            raise ZIP_BUSY
         return {"url": f"/api/zips/{token}", "count": len(items), "size": sum(i["size"] for i in items)}
 
     @app.get("/api/zips/{token}")
     def get_zip(token: str) -> ZipResponse:
-        ticket = zips.get(token)
+        st = storage()  # before the ticket is taken: without S3 it stays usable
+        ticket = zips.claim(token)
         if ticket is None:
             raise NOT_FOUND
-        st = storage()
-        if not zips.acquire():
-            raise ZIP_BUSY
         return ZipResponse(zip_chunks(st, ticket.entries), ticket.filename, zips.release)
 
     @app.get("/api/events")
