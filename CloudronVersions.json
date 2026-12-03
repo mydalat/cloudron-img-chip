@@ -578,6 +578,59 @@
             "creationDate": "Thu, 03 Dec 2026 05:20:28 GMT",
             "ts": "Thu, 03 Dec 2026 05:20:28 GMT",
             "publishState": "published"
+        },
+        "0.2.14": {
+            "manifest": {
+                "id": "vn.chip.img",
+                "title": "img.chip",
+                "author": "mydalat",
+                "tagline": "Remove AI watermarks and AI metadata from images",
+                "description": "Internal tool that removes visible AI watermarks (MI-GAN inpainting) and AI provenance metadata (C2PA, EXIF/XMP, IPTC)\nfrom images with [remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks). Results are stored in an S3 bucket;\noriginals never leave the app's scratch area and are deleted as soon as a job ends.\n",
+                "changelog": "* Ô chọn và thẻ đang chọn đổi sang màu navy cho đồng bộ với các nút: thẻ thư mục và thẻ ảnh (cả dạng lưới lẫn danh sách) khi được chọn có viền navy và nền xanh rất nhạt, giữ nguyên viền khi rê chuột. Ô tích có nền navy, viền trắng và dấu tích hiện mượt; ô trống có viền xám rõ hơn. Khi dùng bàn phím, ô và thẻ đang được trỏ tới có vòng focus riêng, không lẫn với trạng thái đã chọn. Ở chế độ tương phản cao của Windows, ô tích, gạch chọn một phần và vòng focus vẫn hiện rõ bằng màu hệ thống.\n* Ô «Chọn tất cả» dùng cùng kiểu ô tích đó; khi mới chọn một phần, ô hiện gạch ngang trắng trên nền navy. Trên điện thoại vùng chạm vẫn đủ 44 điểm.\n* Hộp «Dọn thư mục»: nút chính giờ ghi ngắn «Chọn N thư mục» (ví dụ «Chọn 3 thư mục»), luôn nằm trên một dòng, không tràn chữ trên màn hình hẹp, và được rộng hơn nút «Huỷ». Ba ô khoảng thời gian ghi gọn «Tất cả», «Hơn 5 ngày», «Hơn 1 tuần», mỗi nhãn một dòng kể cả trên điện thoại nhỏ. Trình đọc màn hình vẫn đọc đầy đủ «Chọn N thư mục này để xoá», «Cũ hơn 5 ngày», «Cũ hơn 1 tuần».\n* Chữ đỏ của các nút «Xoá» dạng chữ (thanh chọn nhiều, menu ba chấm) đậm hơn nữa nên vẫn dễ đọc cả khi rê chuột và khi nhấn.\n* Kỹ thuật: token --select-* (tách khỏi --accent), --btn-danger-ink #922B21, cleanupChooseLabel trong folder-cleanup.js.\n",
+                "postInstallMessage": "The app starts without S3 keys and shows \"S3 not configured\" until they are set:\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN S3_ACCESS_KEY=<access key> S3_SECRET_KEY=<secret key>\n```\n\nNon-secret settings (endpoint, bucket, limits) live in `/app/data/env.sh`. Restart the app after editing it.\n",
+                "icon": "file://logo.png",
+                "version": "0.2.14",
+                "upstreamVersion": "0.78.0",
+                "healthCheckPath": "/api/health",
+                "httpPort": 8000,
+                "addons": {
+                    "localstorage": {
+                        "sqlite": {
+                            "paths": [
+                                "/app/data/db/app.db"
+                            ]
+                        }
+                    },
+                    "proxyAuth": {},
+                    "scheduler": {
+                        "cleanup": {
+                            "schedule": "17 * * * *",
+                            "command": "/app/pkg/cleanup-tmp.sh"
+                        }
+                    }
+                },
+                "memoryLimit": 1610612736,
+                "manifestVersion": 2,
+                "minBoxVersion": "10.0.0",
+                "tags": [
+                    "image",
+                    "ai",
+                    "privacy"
+                ],
+                "packagerName": "mydalat",
+                "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "website": "https://github.com/wiltodelta/remove-ai-watermarks",
+                "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
+                "packageUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "mediaLinks": [
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folder.webp",
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folders.webp"
+                ],
+                "dockerImage": "ghcr.io/mydalat/cloudron-img-chip@sha256:b299f2d70b7135687e883f67ac0e68c7763a2a06f626f2e665e968cbbe59dcbf"
+            },
+            "creationDate": "Thu, 03 Dec 2026 05:47:42 GMT",
+            "ts": "Thu, 03 Dec 2026 05:47:42 GMT",
+            "publishState": "published"
         }
     }
 }
