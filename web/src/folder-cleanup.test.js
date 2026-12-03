@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cleanupIds, cleanupText } from './folder-cleanup.js';
+import { cleanupChooseLabel, cleanupIds, cleanupText } from './folder-cleanup.js';
 import { downloadName, zipErrorMessage } from './download-name.js';
 
 const now = Date.parse('2026-12-10T12:00:00.000Z');
@@ -48,4 +48,10 @@ test('a ZIP error page shows the server message, anything else a plain one', () 
   for (const text of ['', '<html>502</html>', '{"error":"busy"}', '{"message":""}', 'null']) {
     assert.equal(zipErrorMessage(text), 'Không tải được tệp ZIP, thử lại.');
   }
+});
+
+test('cleanup button names the count in a short label and the full action for screen readers', () => {
+  assert.deepEqual(cleanupChooseLabel(3), { label: 'Chọn 3 thư mục', aria: 'Chọn 3 thư mục này để xoá' });
+  assert.deepEqual(cleanupChooseLabel(128), { label: 'Chọn 128 thư mục', aria: 'Chọn 128 thư mục này để xoá' });
+  assert.equal(cleanupChooseLabel(0).label, 'Chọn thư mục');
 });

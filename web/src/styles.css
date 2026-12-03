@@ -5,6 +5,12 @@
   --muted: #6b7280;
   --line: rgba(17, 24, 39, 0.08);
   --accent: #2b6cf3;
+  /* Chọn (thẻ, ô tích, «Chọn tất cả»): navy như nút chính, tách khỏi --accent của tiến trình, huy hiệu, input */
+  --select-ring: #144C99;
+  --select-bg: #EBF1FB;
+  --select-box: #144C99;
+  --select-box-edge: #6E6F7B;
+  --select-meta: #555560;
   --danger: #e5484d;
   --ok: #3f9a5b;
   --radius: 22px;
@@ -142,7 +148,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 
 /* Lưới thư mục */
 .folder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 16px; }
-.folder-card { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 4px; text-align: left; padding: 10px 10px 14px; border-radius: var(--radius); background: rgba(255,255,255,.7); border: 1px solid var(--line); }
+.folder-card { transition: transform var(--dur-press) var(--ease-out), box-shadow 160ms ease, background-color 160ms ease; position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 4px; text-align: left; padding: 10px 10px 14px; border-radius: var(--radius); background: rgba(255,255,255,.7); border: 1px solid var(--line); }
 .tile { position: relative; aspect-ratio: 1; border-radius: 18px; background: var(--tile); display: grid; place-items: center; overflow: hidden; margin-bottom: 6px; }
 .tile .face { width: 92%; height: auto; transition: transform var(--dur-fast) var(--ease-out); }
 .count { position: absolute; right: 10px; top: 10px; min-width: 26px; height: 26px; padding: 0 8px; border-radius: 13px; background: #fff; font-size: 13px; font-weight: 600; display: grid; place-items: center; box-shadow: var(--shadow); }
@@ -178,12 +184,17 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 
 /* Ảnh trong thư mục */
 .thumb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
-.thumb-card { min-width: 0; position: relative; border-radius: 18px; background: #fff; border: 1px solid var(--line); overflow: hidden; }
-.thumb-card.checked, .folder-card.checked { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(43,108,243,.18); }
+.thumb-card { transition: box-shadow 160ms ease, background-color 160ms ease; min-width: 0; position: relative; border-radius: 18px; background: #fff; border: 1px solid var(--line); overflow: hidden; }
+/* Thẻ đã chọn: vòng navy 2 px (viền 1 px + bóng 1 px) và nền navy nhạt */
+.thumb-card.checked, .folder-card.checked { border-color: var(--select-ring); box-shadow: 0 0 0 1px var(--select-ring); background-color: var(--select-bg); }
+.thumb-grid .thumb-card.checked:hover, .folder-card.checked:hover { box-shadow: 0 0 0 1px var(--select-ring), var(--shadow); background-color: var(--select-bg); }
+/* Chữ phụ trên nền chọn: #6B7280 chỉ 4,26:1 trên #EBF1FB */
+.checked .fmeta, .checked .tmeta { color: var(--select-meta); }
+/* Focus bàn phím cách thẻ 3 px, nên thẻ vừa chọn vừa focus vẫn thấy hai vòng riêng */
+.folder-card:focus-visible { outline: 2px solid var(--select-ring); outline-offset: 3px; }
 .folder-card .check { z-index: 2; }
-.folder-card.deleting { opacity: .55; cursor: default; transition: opacity 160ms ease; }
+.folder-card.deleting { opacity: .55; cursor: default; transition: opacity 160ms ease, box-shadow 160ms ease, background-color 160ms ease; }
 .thumb-hit:focus-visible { outline-offset: -3px; }
-.check input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .thumb-hit { display: block; width: 100%; padding: 0; text-align: left; }
 .thumb-box { aspect-ratio: 4 / 3; background: var(--tile); overflow: hidden; position: relative; }
 .thumb-box .pic { width: 100%; height: 100%; object-fit: cover; opacity: 0; transform: scale(1.03); transition: opacity 240ms ease, transform 280ms var(--ease-out); }
@@ -207,9 +218,17 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 @media (hover: none), (pointer: coarse) { .check:not(.on):not(:focus-within) { pointer-events: none; } }
 @media (hover: hover) and (pointer: fine) { .thumb-card:hover .check { opacity: 1; } }
 .check input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-.check span { position: absolute; inset: 0; border-radius: 9px; background: rgba(255,255,255,.95); border: 1.5px solid rgba(17,24,39,.25); pointer-events: none; }
-.check input:checked + span, .check.ticked span { background: var(--accent); border-color: var(--accent); }
-.check input:checked + span::after, .check.ticked span::after { content: ""; position: absolute; left: 8px; top: 4px; width: 6px; height: 11px; border: solid #fff; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
+.check span { position: absolute; inset: 0; border-radius: 9px; background: rgba(255,255,255,.95); border: 1.5px solid var(--select-box-edge); pointer-events: none; transition: background-color 120ms ease, border-color 120ms ease; }
+/* Đã chọn: nền navy, viền trắng 2 px tách ô khỏi ảnh; dấu tích vào từ scale(.9), không từ 0 */
+.check input:checked + span, .check.ticked span, .check input:indeterminate + span { background: var(--select-box); border: 2px solid #fff; box-shadow: 0 1px 3px rgba(16,24,40,.25); }
+/* Sau luật ô đã tích: cùng độ ưu tiên, nên vòng focus phải đứng sau để không bị bóng đổ của ô tích che mất */
+.check input:focus-visible + span { outline: 0; box-shadow: var(--btn-focus-ring); }
+.check span::after { content: ""; position: absolute; left: 7.5px; top: 3.5px; width: 6px; height: 11px; border: solid #fff; border-width: 0 2.5px 2.5px 0; opacity: 0; transform: rotate(45deg) scale(.9); transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out); }
+.check input:checked + span::after, .check.ticked span::after { opacity: 1; transform: rotate(45deg); }
+/* Chọn một phần: gạch ngang trắng trên nền navy */
+.check input:indeterminate + span::after { left: 50%; top: 50%; width: 12px; height: 2.5px; margin: -1.25px 0 0 -6px; border: 0; border-radius: 2px; background: #fff; opacity: 1; transform: none; }
+.check input:disabled + span { opacity: .5; }
+.check input:disabled { cursor: default; }
 .menu-wrap { position: relative; }
 .menu { position: absolute; right: 0; top: 40px; z-index: 6; min-width: 150px; padding: 6px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px rgba(16,24,40,.14); transform-origin: top right; animation: menu 160ms var(--ease-out); }
 @keyframes menu { from { opacity: 0; transform: scale(0.96) translateY(-4px); } }
@@ -247,7 +266,9 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .done .bar span { background: var(--ok); }
 
 .select-row { display: flex; align-items: center; justify-content: space-between; margin: -4px 2px 12px; font-size: 14px; }
-.check-all { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.check-all { display: flex; align-items: center; gap: 10px; font-weight: 600; cursor: pointer; }
+/* «Chọn tất cả» dùng cùng ô tích của thẻ, nằm trong dòng thay vì góc thẻ */
+.check-all .check { position: relative; top: auto; left: auto; margin: 0; flex: none; opacity: 1; }
 
 /* Thanh thao tác hàng loạt trượt lên từ đáy */
 .bulk-bar { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 20; display: flex; align-items: center; gap: 16px; padding: 10px 10px 10px 18px; border-radius: 18px; background: var(--ink); color: #fff; box-shadow: 0 16px 40px rgba(16,24,40,.3); transform: translate(-50%, 160%); transition: transform var(--dur-fast) var(--ease-out); font-size: 14px; }
@@ -304,8 +325,9 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .modal input { width: 100%; height: 44px; margin-top: 12px; border-radius: 12px; border: 1px solid var(--line); padding: 0 12px; outline: none; }
 .modal input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(43,108,243,.12); }
 .modal-actions { display: flex; gap: 8px; margin-top: 18px; width: 100%; }
-/* Nhãn dài (vd «Chọn các thư mục này») xuống dòng thay vì tràn nút ở 375–390 px; hai dòng 18 px vừa nút 44/48 px */
-.modal-actions .btn { flex: 1; justify-content: center; min-width: 0; white-space: normal; text-align: center; line-height: 18px; }
+/* Nhãn nút hộp thoại luôn một dòng; nút chính được chỗ rộng hơn «Huỷ» để «Chọn N thư mục» vừa ở 375 px */
+.modal-actions .btn { flex: 1 1 0; justify-content: center; min-width: 0; padding: 0 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.modal-actions .btn.primary { flex-grow: 1.5; }
 .modal .seg { width: 100%; margin-top: 16px; }
 .modal .seg + p { margin-top: 10px; }
 .modal .seg-btn { padding-inline: 8px; font-size: 14px; white-space: normal; text-align: center; }
@@ -378,6 +400,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   .check { width: 44px; height: 44px; left: 2px; top: 2px; }
   .check span { inset: 9px; }
   .thumb-list .check { margin-top: -22px; left: 0; }
+  .check-all .check { margin: 0 -9px; }
 }
 
 /* Giảm chuyển động: ít hơn và nhẹ hơn, không phải tắt hết. Giữ mờ dần và màu, bỏ mọi dịch chuyển. */
@@ -397,7 +420,9 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   .bulk-bar:not(.show) { opacity: 0; }
   .bulk-bar.show { opacity: 1; transition-delay: 0s; }
   @media (max-width: 720px) { .bulk-bar, .bulk-bar:not(.show), .bulk-bar.show { transform: none; } }
-  .seg-pill, .tile .face, .row-actions { transition-property: opacity !important; }
+  .seg-pill, .tile .face, .row-actions, .check span::after { transition-property: opacity !important; }
+  .check span::after { transform: rotate(45deg); }
+  .check input:indeterminate + span::after { transform: none; }
   .thumb-box .pic { filter: none; transform: none; transition: opacity 200ms ease; }
   .toast, .toast.leaving { transform: none !important; transition-property: opacity; }
   @starting-style { .toast { transform: none; } }

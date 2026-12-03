@@ -6,7 +6,7 @@ import { liveTabs, openTab } from './tab.js';
 import { BEAT_MS, beat, byFolder, forget, IDS_PER_REQUEST, idsToCheck, tidy, tidyList, newUploadId, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
 import { addHost, getHosts, subscribeHosts } from './toast-hosts.js';
 import { useLibrary } from './use-library.js';
-import { CLEANUP_RANGES, cleanupIds, cleanupText } from './folder-cleanup.js';
+import { CLEANUP_RANGES, cleanupIds, cleanupText, cleanupChooseLabel } from './folder-cleanup.js';
 import { downloadName, zipErrorMessage, ZIP_MAX_ITEMS } from './download-name.js';
 import { confirmText, FOLDERS_PER_REQUEST, idleSelection, resultText, selectionReducer, settleText, stillThere } from './folder-delete.js';
 
@@ -449,8 +449,8 @@ function CheckAll({ total, chosen, onChange, disabled }) {
   const box = useRef(null);
   useEffect(() => { if (box.current) box.current.indeterminate = chosen > 0 && chosen < total; }, [chosen, total]);
   return (
-    <label className="check-all"><input ref={box} type="checkbox" checked={chosen === total && chosen > 0} disabled={disabled}
-      onChange={(e) => onChange(e.target.checked)} /> Chọn tất cả</label>
+    <label className="check-all"><span className="check"><input ref={box} type="checkbox" checked={chosen === total && chosen > 0} disabled={disabled}
+      onChange={(e) => onChange(e.target.checked)} /><span /></span>Chọn tất cả</label>
   );
 }
 
@@ -992,7 +992,8 @@ function CleanupModal({ folders, deleting, onCancel, onChoose }) {
         <p className="muted" aria-live="polite">{cleanupText(picked)}</p>
         <div className="modal-actions">
           <button className="btn press" onClick={cancel}>Huỷ</button>
-          <button className="btn primary press" disabled={!ids.length} onClick={() => exit(() => onChoose(ids))}>Chọn các thư mục này</button>
+          <button className="btn primary press" disabled={!ids.length} aria-label={cleanupChooseLabel(ids.length).aria}
+            onClick={() => exit(() => onChoose(ids))}>{cleanupChooseLabel(ids.length).label}</button>
         </div>
       </div>
     </Overlay>

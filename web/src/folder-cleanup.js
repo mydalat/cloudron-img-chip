@@ -20,6 +20,12 @@ export function cleanupIds(folders, range, now, deleting = new Set()) {
     .map(f => f.id);
 }
 
+// The cleanup modal's main button: short enough for one line at 375 px, with the full action read aloud.
+export function cleanupChooseLabel(count) {
+  if (!count) return { label: 'Chọn thư mục', aria: 'Không có thư mục nào để chọn' };
+  return { label: `Chọn ${count} thư mục`, aria: `Chọn ${count} thư mục này để xoá` };
+}
+
 export function cleanupText(folders) {
   if (!folders.length) return 'Không có thư mục nào';
   const images = folders.reduce((n, f) => n + (f.item_count || 0), 0);
