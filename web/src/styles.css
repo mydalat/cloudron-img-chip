@@ -266,7 +266,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .modal input { width: 100%; height: 44px; margin-top: 12px; border-radius: 12px; border: 1px solid var(--line); padding: 0 12px; outline: none; }
 .modal input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(43,108,243,.12); }
 .modal-actions { display: flex; gap: 8px; margin-top: 18px; width: 100%; }
-.modal-actions .btn { flex: 1; justify-content: center; }
+/* Nhãn dài (vd «Chọn các thư mục này») xuống dòng thay vì tràn nút ở 375–390 px; hai dòng 18 px vừa nút 44/48 px */
+.modal-actions .btn { flex: 1; justify-content: center; min-width: 0; white-space: normal; text-align: center; line-height: 18px; }
 .modal .seg { width: 100%; margin-top: 16px; }
 .modal .seg + p { margin-top: 10px; }
 .modal .seg-btn { padding-inline: 8px; font-size: 14px; white-space: normal; text-align: center; }

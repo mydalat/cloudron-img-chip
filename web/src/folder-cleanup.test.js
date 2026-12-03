@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { cleanupIds, cleanupText } from './folder-cleanup.js';
-import { downloadName } from './download-name.js';
+import { downloadName, zipErrorMessage } from './download-name.js';
 
 const now = Date.parse('2026-12-10T12:00:00.000Z');
 const daysAgo = (d, extraMs = 0) => new Date(now - d * 864e5 - extraMs).toISOString();
@@ -36,9 +37,15 @@ test('the preview counts folders and images', () => {
   assert.equal(cleanupText([]), 'Không có thư mục nào');
 });
 
-test('downloaded names get _new like the server gives them', () => {
-  for (const [name, expected] of [
-    ['chip.png', 'chip_new.png'], ['chip', 'chip_new'], ['.png', '.png_new'], ['ảnh balo da.v2.jpg', 'ảnh balo da.v2_new.jpg'],
-    ['bản.thảo-rất-dài-quá-mức', 'bản.thảo-rất-dài-quá-mức_new'], ['a.', 'a._new'],
-  ]) assert.equal(downloadName(name), expected);
+test('downloadName gives the server\'s names (shared cases)', () => {
+  for (const [name, expected] of JSON.parse(readFileSync(new URL('../../tests/download-name-cases.json', import.meta.url), 'utf8'))) {
+    assert.equal(downloadName(name), expected, name);
+  }
+});
+
+test('a ZIP error page shows the server message, anything else a plain one', () => {
+  assert.equal(zipErrorMessage('{"error":"not_found","message":"Không tìm thấy."}'), 'Không tìm thấy.');
+  for (const text of ['', '<html>502</html>', '{"error":"busy"}', '{"message":""}', 'null']) {
+    assert.equal(zipErrorMessage(text), 'Không tải được tệp ZIP, thử lại.');
+  }
 });

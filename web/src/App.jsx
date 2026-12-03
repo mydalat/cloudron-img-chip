@@ -7,7 +7,7 @@ import { BEAT_MS, beat, byFolder, forget, IDS_PER_REQUEST, idsToCheck, tidy, tid
 import { addHost, getHosts, subscribeHosts } from './toast-hosts.js';
 import { useLibrary } from './use-library.js';
 import { CLEANUP_RANGES, cleanupIds, cleanupText } from './folder-cleanup.js';
-import { downloadName, ZIP_MAX_ITEMS } from './download-name.js';
+import { downloadName, zipErrorMessage, ZIP_MAX_ITEMS } from './download-name.js';
 import { confirmText, FOLDERS_PER_REQUEST, idleSelection, resultText, selectionReducer, settleText, stillThere } from './folder-delete.js';
 
 const MAX_UPLOADS = 3;
@@ -36,6 +36,24 @@ function follow(href, name) {
   a.href = href;
   if (name) a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
+}
+// Downloads a same-origin file in a hidden frame, so an error answer never replaces the app (and its selection). A file
+// leaves the frame blank; an error page fills it, and its JSON message goes to onError.
+function fetchInFrame(href, onError) {
+  const frame = document.createElement('iframe');
+  frame.hidden = true;
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.addEventListener('load', () => {
+    let page = null;
+    try { page = frame.contentDocument; } catch { /* not readable: not our error page */ }
+    if (!page || page.URL === 'about:blank') return;
+    const text = page.body?.textContent ?? '';
+    frame.remove();
+    onError(zipErrorMessage(text));
+  });
+  frame.src = href;
+  document.body.appendChild(frame);
 }
 function fmtBytes(n) {
   if (n < 1024) return n + ' B';
@@ -584,7 +602,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
     toast(`Đang tạo tệp ZIP ${items.length} ảnh`, 'happy');
     try {
       const { url } = await request('zips', 'POST', { folder_id: folder.id, ids: items.map(it => it.id) });
-      follow(url);
+      fetchInFrame(url, (message) => toast(message, 'dizzy'));
     } catch (error) { toast(error.message, 'dizzy'); }
     setZipping(false);
   };
