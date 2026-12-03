@@ -38,7 +38,10 @@ function follow(href, name) {
   document.body.appendChild(a); a.click(); a.remove();
 }
 // Downloads a same-origin file in a hidden frame, so an error answer never replaces the app (and its selection). A file
-// leaves the frame blank; an error page fills it, and its JSON message goes to onError.
+// leaves the frame blank; an error page fills it, and its JSON message goes to onError. A download fires no load event, so
+// the frame goes after FRAME_MS: the server sends its headers once the first image is read, and from then on the browser
+// keeps the download without the frame.
+const FRAME_MS = 60_000;
 function fetchInFrame(href, onError) {
   const frame = document.createElement('iframe');
   frame.hidden = true;
@@ -54,6 +57,7 @@ function fetchInFrame(href, onError) {
   });
   frame.src = href;
   document.body.appendChild(frame);
+  setTimeout(() => frame.remove(), FRAME_MS);
 }
 function fmtBytes(n) {
   if (n < 1024) return n + ' B';
@@ -567,7 +571,10 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
   if (!loading && firstItems.current === null) firstItems.current = new Set(folder.items.map(it => it.id));
 
   const toggle = (id) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  const selected = folder.items.filter((i) => sel.has(i.id));
+  // Upload cards and images newest first, as the grid shows them; a selection keeps this order, so a ZIP lists them the same way.
+  const shown = [...jobs.map((j) => ({ k: sortKey(j), j })), ...folder.items.map((it) => ({ k: sortKey(it), it }))]
+    .sort((a, b) => b.k.localeCompare(a.k));
+  const selected = shown.flatMap(({ it }) => (it && sel.has(it.id) ? [it] : []));
   const exitSelect = () => { setSelecting(false); setSel(new Set()); };
 
   // Images renamed or deleted elsewhere (another tab, another person) arrive as events and change folder.items.
@@ -692,8 +699,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
         </button>
       ) : (
         <div className={view === 'grid' ? 'thumb-grid' : 'thumb-list'}>
-          {[...jobs.map((j) => ({ k: sortKey(j), j })), ...folder.items.map((it) => ({ k: sortKey(it), it }))]
-            .sort((a, b) => b.k.localeCompare(a.k)).map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} onRetry={onRetry} onClear={onClear} /> : (
+          {shown.map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} onRetry={onRetry} onClear={onClear} /> : (
             <ThumbCard key={it.id} item={it} i={i} enter={firstItems.current?.has(it.id)} selecting={selecting} checked={sel.has(it.id)}
               onClick={() => (selecting ? toggle(it.id) : setPreview(it))} onCheck={() => { setSelecting(true); toggle(it.id); }}
               onDownload={() => download([it])} onRename={() => setModal({ type: 'rename', items: [it] })} onDelete={() => setModal({ type: 'delete', items: [it] })} />
