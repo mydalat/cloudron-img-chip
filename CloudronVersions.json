@@ -631,6 +631,59 @@
             "creationDate": "Thu, 03 Dec 2026 05:47:42 GMT",
             "ts": "Thu, 03 Dec 2026 05:47:42 GMT",
             "publishState": "published"
+        },
+        "0.3.0": {
+            "manifest": {
+                "id": "vn.chip.img",
+                "title": "img.chip",
+                "author": "mydalat",
+                "tagline": "Remove AI watermarks and AI metadata from images",
+                "description": "Internal tool that removes visible AI watermarks (MI-GAN inpainting) and AI provenance metadata (C2PA, EXIF/XMP, IPTC)\nfrom images with [remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks). Results are stored in an S3 bucket;\noriginals never leave the app's scratch area and are deleted as soon as a job ends.\n",
+                "changelog": "* Video và nhạc: nút «Tải lên» giờ nhận cả ảnh, video và nhạc, app tự nhận loại tệp. Tải video lên mà không chọn nhạc thì app chỉ tách tiếng của video thành một bài trong thư mục «music» (chưa có thì app tự tạo), rồi xoá video gốc. Tải video có chọn nhạc thì app tắt tiếng gốc, gán bài đã chọn và lưu video mới vào thư mục đang mở; tiếng gốc vẫn được lưu thêm vào «music» để dùng lại.\n* Nguồn nhạc chọn được từ thư mục «music», từ tệp nhạc trên máy, hoặc từ link Facebook/TikTok công khai (kèm ghi chú nguồn). Kéo thanh «Bắt đầu từ» để chọn giây bắt đầu của bài và bấm «Nghe từ…» để nghe thử trước khi lồng. Nhạc ngắn hơn video thì tự lặp cho đủ, có mở và tắt nhạc êm ở hai đầu.\n* Chất lượng: hình giữ nguyên kích thước, khung và số khung hình của video gốc. Video H.264/HEVC thông thường được chép nguyên luồng hình, không mất một chút chất lượng nào. Video HDR quay bằng iPhone được chuyển sang màu chuẩn để lên mạng xã hội không bị bạc màu hay chói. Âm thanh AAC 256 kbps, chuẩn hoá âm lượng hai lượt nên nhạc không bị «phập phồng».\n* Mỗi video và bài nhạc đều qua bước kiểm tự động trước khi lưu (thông số, độ giống hình gốc, khung đen, đứng hình, tiếng im hay vỡ tiếng). Không đạt thì app báo lý do bằng tiếng Việt và không lưu tệp hỏng. Hàng chờ hiện phần trăm tiến độ thật. Video, nhạc dùng chung đổi tên, xoá, tải về (đuôi «_new») và ZIP như ảnh; xem và tua video, nghe nhạc ngay trong app.\n* Kỹ thuật: migration SQLite có sao lưu trước, cột media/kind/params/depends_on/progress; ffmpeg 6.1 của image gốc; yt-dlp 2026.11.23 không cookie, chỉ nhận tên miền Facebook/TikTok; giới hạn video 300 MB, 180 giây; nhạc 100 MB, 600 giây.\n",
+                "postInstallMessage": "The app starts without S3 keys and shows \"S3 not configured\" until they are set:\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN S3_ACCESS_KEY=<access key> S3_SECRET_KEY=<secret key>\n```\n\nNon-secret settings (endpoint, bucket, limits) live in `/app/data/env.sh`. Restart the app after editing it.\n",
+                "icon": "file://logo.png",
+                "version": "0.3.0",
+                "upstreamVersion": "0.78.0",
+                "healthCheckPath": "/api/health",
+                "httpPort": 8000,
+                "addons": {
+                    "localstorage": {
+                        "sqlite": {
+                            "paths": [
+                                "/app/data/db/app.db"
+                            ]
+                        }
+                    },
+                    "proxyAuth": {},
+                    "scheduler": {
+                        "cleanup": {
+                            "schedule": "17 * * * *",
+                            "command": "/app/pkg/cleanup-tmp.sh"
+                        }
+                    }
+                },
+                "memoryLimit": 1610612736,
+                "manifestVersion": 2,
+                "minBoxVersion": "10.0.0",
+                "tags": [
+                    "image",
+                    "ai",
+                    "privacy"
+                ],
+                "packagerName": "mydalat",
+                "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "website": "https://github.com/wiltodelta/remove-ai-watermarks",
+                "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
+                "packageUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "mediaLinks": [
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folder.webp",
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folders.webp"
+                ],
+                "dockerImage": "ghcr.io/mydalat/cloudron-img-chip@sha256:2121af7b441d39c20973b896a251e4eabeaf0c46fe58cd66cde1801c3270802d"
+            },
+            "creationDate": "Fri, 04 Dec 2026 09:47:13 GMT",
+            "ts": "Fri, 04 Dec 2026 09:47:13 GMT",
+            "publishState": "published"
         }
     }
 }
