@@ -1,3 +1,6 @@
+[0.3.1]
+* Sửa lỗi video quay bằng điện thoại (thường là tệp .mov) bị báo «Nhịp hình hoặc hướng quay đã thay đổi» dù hình không hề đổi. Bước kiểm chất lượng giờ so nhịp hình theo từng khung, không còn so con số khung hình trung bình mà tệp MP4 tính lại khác đi một chút. Hình vẫn được chép nguyên, không mất chất lượng.
+
 [0.3.0]
 * Video và nhạc: nút «Tải lên» giờ nhận cả ảnh, video và nhạc, app tự nhận loại tệp. Tải video lên mà không chọn nhạc thì app chỉ tách tiếng của video thành một bài trong thư mục «music» (chưa có thì app tự tạo), rồi xoá video gốc. Tải video có chọn nhạc thì app tắt tiếng gốc, gán bài đã chọn và lưu video mới vào thư mục đang mở; tiếng gốc vẫn được lưu thêm vào «music» để dùng lại.
 * Nguồn nhạc chọn được từ thư mục «music», từ tệp nhạc trên máy, hoặc từ link Facebook/TikTok công khai (kèm ghi chú nguồn). Kéo thanh «Bắt đầu từ» để chọn giây bắt đầu của bài và bấm «Nghe từ…» để nghe thử trước khi lồng. Nhạc ngắn hơn video thì tự lặp cho đủ, có mở và tắt nhạc êm ở hai đầu.
