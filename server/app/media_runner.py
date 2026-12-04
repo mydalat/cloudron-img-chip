@@ -104,10 +104,11 @@ def ratio(value, default=Fraction(0)) -> Fraction:
 async def probe(path: Path, *, include_tags: bool = False) -> dict:
     """Expose only bounded facts required by the queue, encoder and quality checks."""
     try:
+        metadata = ["-export_all", "1", "-export_xmp", "1"] if include_tags else []
         async with asyncio.timeout(15):
             raw, _ = await run(FFPROBE, ["-v", "error", *LOCAL, "-max_alloc", "134217728", "-max_streams", "16",
                 "-probesize", "8388608", "-analyzeduration", "6000000", "-show_streams", "-show_format",
-                "-show_chapters", "-of", "json", str(path)])
+                "-show_chapters", "-of", "json", *metadata, str(path)])
         doc = json.loads(raw)
         streams = doc["streams"]
         fmt = doc["format"]

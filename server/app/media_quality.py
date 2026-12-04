@@ -182,7 +182,9 @@ async def verify_video(source: Path, output: Path, src: dict, copied: bool, dime
         frames = metric(data, r"frame=(\d+)", "Không đếm được số khung đã kiểm.")
         check(frames == int(v.get("nb_frames", 0)), "SSIM chưa kiểm đủ số khung.")
         check(signals["ssim"] >= threshold, "Độ giống hình nguồn (SSIM) thấp hơn ngưỡng.")
-    detect = "blackdetect=d=0.08,freezedetect=n=-60dB:d=0.08"
+    window = min(.08, d / 2)
+    black_filter = f"blackdetect=d={window:.7f}"
+    detect = f"{black_filter},freezedetect=n=-60dB:d={window:.7f}"
     vf = f"setpts=PTS-STARTPTS,{detect}"
     _, log = await run(FFMPEG, ffargs(threads) + input_file(output, threads) +
                        ["-vf", vf, "-af", "volumedetect,ebur128=peak=true:framelog=verbose",
@@ -201,7 +203,7 @@ async def verify_video(source: Path, output: Path, src: dict, copied: bool, dime
     check(not any(start <= .001 and end >= d-tol/2 for start, end in frozen), "Video đứng hình suốt thời lượng.")
     if black:
         _, ref_log = await run(FFMPEG, ffargs(threads) + input_file(source, threads) +
-                               ["-map", f"0:{src['video']['index']}", "-vf", "setpts=PTS-STARTPTS,blackdetect=d=0.08",
+                               ["-map", f"0:{src['video']['index']}", "-vf", f"setpts=PTS-STARTPTS,{black_filter}",
                                 "-an", "-f", "null", "-"])
         ref_black = intervals(ref_log, "black_start", "black_end", d)
         check(all(any(rs-tol <= s and e <= re_+tol for rs, re_ in ref_black) for s, e in black),

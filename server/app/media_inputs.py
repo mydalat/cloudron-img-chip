@@ -7,10 +7,14 @@ import math
 import re
 from pathlib import Path
 
-from .config import Settings
+from PIL import Image
+
+from .config import MAX_MEGAPIXELS, Settings
 from .db import Database, new_id, now
 
 MIB = 1024**2
+IMAGE_FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "HEIF": "heic", "AVIF": "avif"}
+MUSIC_SOURCES = ("music_item_id", "music_job_id", "music_url", "music_file_digest")
 CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
@@ -69,7 +73,7 @@ def link_job(folder_id: str, url: str, note: str, settings: Settings, client_id:
     return job
 
 
-def choose_music(db: Database, folder_id: str, fields: dict) -> tuple[str | None, dict]:
+def choose_music(db: Database, folder_id: str, fields: dict, start: float | None = None) -> tuple[str | None, dict]:
     item_id = fields.get("music_item_id")
     parent_id = fields.get("music_job_id")
     if bool(item_id) == bool(parent_id):
@@ -84,6 +88,8 @@ def choose_music(db: Database, folder_id: str, fields: dict) -> tuple[str | None
     items = db.get_items([item_id])
     if not items or items[0]["media"] != "audio" or items[0]["folder_id"] != folder_id:
         raise ApiError(404, "music_item_not_found", "Không tìm thấy bài trong thư viện nhạc.")
+    if start is not None and start >= items[0]["duration"]:
+        raise ApiError(422, "invalid", "Điểm bắt đầu phải nằm trong bài nhạc.")
     return None, {"music_item_id": item_id}
 
 
@@ -102,3 +108,56 @@ def prepare_extract(job: dict, info: dict) -> None:
         raise ApiError(422, "no_audio", "Video không có tiếng để tách.")
     job.update(kind="extract", params={"info": info, "source": "upload",
                                       "reserve": max(job["size"], int(info["duration"] * 64000)) + 2*MIB})
+
+
+def inspect_image(path: Path) -> tuple[str, float] | None:
+    """Return the supported image format and megapixels, or defer recognition to ffprobe."""
+    try:
+        with Image.open(path) as image:
+            ext = IMAGE_FORMATS.get(image.format)
+            w, h = image.size
+    except Exception:  # Pillow cannot read the file as an image.
+        return None
+    if ext is None:
+        return None
+    mp = w * h / 1e6
+    if mp > MAX_MEGAPIXELS:
+        raise ApiError(415, "not_image", f"Ảnh {mp:.0f} MP vượt giới hạn {MAX_MEGAPIXELS:.0f} MP.")
+    return ext, mp
+
+
+def reject_music_options(fields: dict) -> None:
+    if any(key in fields for key in (*MUSIC_SOURCES, "music_start_s", "music_note")):
+        raise ApiError(422, "invalid", "Chỉ chọn nhạc thay thế khi lồng một tệp video.")
+
+
+async def prepare_video(job: dict, info: dict, fields: dict, attached: Path, *,
+                        db: Database, music_id: str, settings: Settings, slots: int) -> dict | None:
+    """Build the replacement-audio dependency and calculate the resources for both jobs."""
+    from .media_processor import can_copy
+
+    if sum(bool(fields.get(k)) for k in MUSIC_SOURCES) != 1:
+        raise ApiError(422, "music_choice_required", "Chọn một nguồn nhạc cho video.")
+    start = music_start(fields)
+    parent = None
+    if fields.get("music_url"):
+        parent = link_job(music_id, fields["music_url"], fields.get("music_note", ""), settings)
+    elif fields.get("music_file_digest"):
+        track = await inspect_media(attached, settings)
+        if track["media"] != "audio":
+            raise ApiError(415, "unsupported_media", "Tệp nhạc đi kèm phải là tệp âm thanh.")
+        parent = job_record(music_id, fields["music_filename"], attached.stat().st_size)
+        prepare_extract(parent, track)
+
+    if parent:
+        dependency, choice = parent["id"], {"link_dependency": bool(fields.get("music_url"))}
+    else:
+        dependency, choice = choose_music(db, music_id, fields, start)
+
+    weight = 1 if can_copy(info) else min(2, slots)
+    if info["width"] * info["height"] > 1920 * 1080:
+        weight = slots
+    reserve = max(job["size"], int(info["duration"] * 2_600_000)) + settings.max_audio_mb * MIB
+    job.update(kind="video", depends_on=dependency, weight=weight,
+               params={"info": info, "reserve": reserve, "music_start_s": start, **choice})
+    return parent

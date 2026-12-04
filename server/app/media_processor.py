@@ -1,11 +1,12 @@
 """Extract reusable audio and replace a video's soundtrack with a selected piece of music."""
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
-from functools import cache
 import subprocess
+from functools import cache
 from pathlib import Path
 
 from . import media_quality as quality
@@ -89,6 +90,7 @@ async def _extract(source, work, info, settings, threads, progress, low, high):
     await run(FFMPEG, ffargs(threads) + input_file(output, threads) +
               ["-filter_complex", "aformat=channel_layouts=mono,aresample=8000,showwavespic=s=480x160:colors=0x144C99",
                "-frames:v", "1", "-threads", str(threads), str(thumb)])
+    quality.check(thumb.is_file() and thumb.stat().st_size > 0, "Không tạo được ảnh sóng âm.")
     progress("extracting", high)
     return _result(output, thumb, out, signals)
 
@@ -152,7 +154,8 @@ async def render(source: Path, work: Path, info: dict, music: Path | None, param
     if large_frame:
         threads = 1
     dimensions = (info["width"], info["height"])
-    graph = f"[1:a:0]{segment},{normalizer},{_resampler()}[aout]"
+    resampler = await asyncio.to_thread(_resampler)
+    graph = f"[1:a:0]{segment},{normalizer},{resampler}[aout]"
     if copied:
         map_video = f"0:{info['video']['index']}"
         codec = ["-c:v", "copy"]
@@ -164,6 +167,7 @@ async def render(source: Path, work: Path, info: dict, music: Path | None, param
         ref = "setpts=PTS-STARTPTS," + _color(info)
         graph += f";[0:{info['video']['index']}]{ref}[vout]"
         map_video = "[vout]"
+        # Without B-frame reordering MP4 keeps both the original VFR timestamps and the final frame duration.
         codec = ["-c:v", "libx264", "-preset", settings.video_preset, "-crf", str(settings.video_crf),
                  "-maxrate", "20M", "-bufsize", "40M", "-profile:v", "high", "-pix_fmt", "yuv420p",
                  "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
@@ -182,9 +186,12 @@ async def render(source: Path, work: Path, info: dict, music: Path | None, param
     out, signals = await _verify(quality.verify_video(source, target, info, copied, dimensions, fps, ref,
                                 settings.quality_min_ssim, threads, _part(progress, "checking", 63, 88, duration)))
     signals["normalization"] = mode
-    await run(FFMPEG, ffargs(threads) + ["-ss", str(min(1, duration/2))] + input_file(target, threads) +
+    # Seeking beyond the last timestamp of a one-frame clip yields no image.
+    last_frame = max(0, duration - 1 / float(fps))
+    await run(FFMPEG, ffargs(threads) + ["-ss", str(min(1, duration/2, last_frame))] + input_file(target, threads) +
               ["-map", "0:v:0", "-frames:v", "1", "-vf", "scale=480:480:force_original_aspect_ratio=decrease",
                "-threads", str(threads), str(thumb)])
+    quality.check(thumb.is_file() and thumb.stat().st_size > 0, "Không tạo được ảnh thu nhỏ video.")
     results = [_result(target, thumb, out, signals)]
     if info["audio"]:
         results.append(await _extract(source, work, info, settings, threads, progress, 88, 97))

@@ -216,3 +216,10 @@ def test_replacement_sound_is_the_selected_track(inputs, tmp_path):
     film, original = render(inputs[0], tmp_path, inputs[1], music_start_s=.74)
     assert abs(tone(film["path"]) - 880) <= 4
     assert abs(tone(original["path"]) - 220) <= 4
+
+
+def test_short_clip_remains_playable_without_integrated_loudness(inputs, tmp_path):
+    source = tmp_path / "short.mp4"
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x80:r=25:d=0.16", "-c:v", "libx264", "-threads", "1", str(source)])
+    video, = render(source, tmp_path, inputs[1])
+    assert video["signals"]["normalization"] == "short_clip" and video["signals"]["lufs"] is None
