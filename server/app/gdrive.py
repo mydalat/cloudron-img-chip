@@ -56,6 +56,8 @@ _ID = re.compile(r"[A-Za-z0-9_-]{10,200}")
 _RESOURCE_KEY = re.compile(r"[A-Za-z0-9_-]{1,200}")
 _QUOTA_REASONS = {"downloadQuotaExceeded", "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded",
                   "sharingRateLimitExceeded", "dailyLimitExceeded", "RATE_LIMIT_EXCEEDED", "RESOURCE_EXHAUSTED"}
+_OAUTH_ERRORS = {"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
+                 "invalid_scope", "access_denied", "rate_limit_exceeded", "temporarily_unavailable", "server_error"}
 _KEY_REASONS = {"keyInvalid", "keyExpired", "accessNotConfigured", "API_KEY_INVALID", "SERVICE_DISABLED",
                 "API_KEY_SERVICE_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED", "ipRefererBlocked", "forbidden_key"}
 
@@ -344,8 +346,9 @@ class ServiceAccount:
 
     def __init__(self, email: str, private_key: rsa.RSAPrivateKey) -> None:
         self.email, self._private = email, private_key
-        self._token, self._renew_at = "", 0.0
+        self._token, self._renew_at, self._expires_at = "", 0.0, 0.0
         self._lock = threading.Lock()
+        self._renewing: threading.Event | None = None  # set when the renewal in flight ends
 
     def __repr__(self) -> str:
         return "ServiceAccount(***)"
@@ -379,49 +382,79 @@ class ServiceAccount:
     def invalidate(self, token: str) -> None:
         with self._lock:
             if self._token == token:
-                self._token, self._renew_at = "", 0.0
+                self._token, self._renew_at, self._expires_at = "", 0.0, 0.0
 
     def token(self, transport: Transport, guard: _Deadline) -> str:
-        with self._lock:
-            if self._token and time.monotonic() < self._renew_at:
-                return self._token
-            now = time.time()
-            body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
-                              "assertion": self.assertion(now)}).encode()
+        """A valid access token. One caller at a time asks Google for a new one, outside the lock: the others use the
+        old token while it is still valid, or wait for the new one no longer than their own deadline."""
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                if self._token and now < self._renew_at:
+                    return self._token
+                stale = self._token if self._token and now < self._expires_at else ""
+                event = self._renewing
+                if event is None:
+                    event = self._renewing = threading.Event()
+                    break
+            if stale:
+                return stale
+            wait = None if guard.deadline is None else guard.deadline - time.monotonic()
+            if (wait is not None and wait <= 0) or not event.wait(wait):
+                raise TIMEOUT.fresh()
             if guard.fired:
                 raise TIMEOUT.fresh()
-            try:
-                response = transport(TOKEN_URL, {"Content-Type": "application/x-www-form-urlencoded"},
-                                     watch=guard.watch, body=body)
-            except (OSError, http.client.HTTPException) as exc:
-                if guard.fired:
-                    raise TIMEOUT.fresh() from None
-                log.warning("gdrive token request failed: %s", type(exc).__name__)
-                raise UNAVAILABLE.fresh() from None
-            try:
-                data = json.loads(response.read(64 * 1024) or b"{}")
-            except (ValueError, OSError, http.client.HTTPException):
-                if guard.fired:
-                    raise TIMEOUT.fresh() from None
-                data = {}
-            finally:
-                response.close()
-            token = data.get("access_token") if isinstance(data, dict) else None
-            if response.status != 200 or not isinstance(token, str) or not token:
-                reason = data.get("error") if isinstance(data, dict) else None
-                log.warning("gdrive service account token refused: HTTP %d %s", response.status,
-                            reason[:40] if isinstance(reason, str) and reason.isascii() else "")
-                if response.status == 429:
-                    raise QUOTA.fresh()
-                raise (SA_REFUSED if response.status in (400, 401, 403) else UNAVAILABLE).fresh()
-            try:
-                lifetime = max(0.0, float(data.get("expires_in") or 3600))
-            except (TypeError, ValueError):
-                lifetime = 3600.0
-            # Renewed 5 minutes before expiry; a lifetime shorter than twice that is renewed half-way instead.
-            self._token, self._renew_at = token, time.monotonic() + lifetime - min(TOKEN_EARLY_S, lifetime / 2)
+        token, lifetime = "", 0.0
+        try:
+            token, lifetime = self._fetch(transport, guard)
             return token
+        finally:
+            with self._lock:
+                if token:
+                    start = time.monotonic()
+                    # Renewed 5 minutes before expiry; a lifetime shorter than twice that is renewed half-way instead.
+                    self._token, self._expires_at = token, start + lifetime
+                    self._renew_at = start + lifetime - min(TOKEN_EARLY_S, lifetime / 2)
+                self._renewing = None
+            event.set()
 
+    def _fetch(self, transport: Transport, guard: _Deadline) -> tuple[str, float]:
+        """Trade a signed JWT for an access token: (token, lifetime in seconds)."""
+        now = time.time()
+        body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                          "assertion": self.assertion(now)}).encode()
+        if guard.fired:
+            raise TIMEOUT.fresh()
+        try:
+            response = transport(TOKEN_URL, {"Content-Type": "application/x-www-form-urlencoded"},
+                                 watch=guard.watch, body=body)
+        except (OSError, http.client.HTTPException) as exc:
+            if guard.fired:
+                raise TIMEOUT.fresh() from None
+            log.warning("gdrive token request failed: %s", type(exc).__name__)
+            raise UNAVAILABLE.fresh() from None
+        try:
+            data = json.loads(response.read(64 * 1024) or b"{}")
+        except (ValueError, OSError, http.client.HTTPException):
+            if guard.fired:
+                raise TIMEOUT.fresh() from None
+            data = {}
+        finally:
+            response.close()
+        token = data.get("access_token") if isinstance(data, dict) else None
+        if response.status != 200 or not isinstance(token, str) or not token:
+            reason = data.get("error") if isinstance(data, dict) else None
+            # Only OAuth's own error codes reach the log: any other text in the field could echo something secret.
+            log.warning("gdrive service account token refused: HTTP %d %s", response.status,
+                        reason if reason in _OAUTH_ERRORS else "")
+            if response.status == 429:
+                raise QUOTA.fresh()
+            raise (SA_REFUSED if response.status in (400, 401, 403) else UNAVAILABLE).fresh()
+        try:
+            lifetime = max(0.0, float(data.get("expires_in") or 3600))
+        except (TypeError, ValueError):
+            lifetime = 3600.0
+        return token, lifetime
 
 def _query_text(text: str) -> str:
     """A string literal for a Drive search query (q): backslashes and quotes escaped."""
@@ -618,7 +651,12 @@ class Drive:
         if not isinstance(link, str) or not _allowed(link):
             raise NO_THUMB.fresh()
         with _Deadline(deadline) as guard:
-            response = self._open("", {}, {}, guard, url=link)
+            try:
+                response = self._open("", {}, {}, guard, url=link)
+            except DriveError as exc:  # a preview gone or refused is just no preview (remembered as such by the app)
+                if exc.code == FORBIDDEN.code:
+                    raise NO_THUMB.fresh() from None
+                raise
             try:
                 kind = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
                 data = response.read(THUMB_MAX + 1)

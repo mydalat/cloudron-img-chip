@@ -5,6 +5,7 @@ import json
 import logging
 import subprocess
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -77,6 +78,8 @@ class FakeSharedDrive(FakeDrive):
         if p.hostname != gdrive.API_HOST:
             self.thumb_calls += 1
             fid = p.path.split("/")[-1].split("=")[0]
+            if self.files[fid].get("thumb_status"):
+                return error(self.files[fid]["thumb_status"], "notFound")
             return Resp(200, self.files[fid]["thumb"], {"Content-Type": self.files[fid].get("thumb_type", "image/png")})
         if p.path == "/drive/v3/drives":
             ids = sorted(self.drives)
@@ -176,6 +179,60 @@ def test_token_is_signed_kept_in_memory_and_renewed_before_expiry(account, share
     assert len(client.drives()) == 2 and shared.issued == 5
 
 
+def test_a_slow_renewal_does_not_hold_other_callers(account):
+    sa = gdrive.ServiceAccount.from_b64(account[2])
+    started, release, tokens = threading.Event(), threading.Event(), iter(range(1, 10))
+
+    def slow_google(url, headers, watch=None, body=None):
+        started.set()
+        release.wait(5)
+        return Resp(200, json.dumps({"access_token": f"ya29.slow-token-{next(tokens)}-0123456789", "expires_in": 3600}).encode())
+
+    def renew_in_background():
+        with gdrive._Deadline(None) as guard:
+            sa.token(slow_google, guard)
+
+    # No token yet: a caller with a 50 ms deadline gives up at its own deadline, not when the renewal ends.
+    worker = threading.Thread(target=renew_in_background)
+    worker.start()
+    assert started.wait(5)
+    begin = time.monotonic()
+    with pytest.raises(gdrive.DriveError) as caught, gdrive._Deadline(time.monotonic() + 0.05) as guard:
+        sa.token(slow_google, guard)
+    assert caught.value.code == gdrive.TIMEOUT.code and time.monotonic() - begin < 0.25
+    release.set()
+    worker.join(5)
+    first = sa.current()
+    assert first.startswith("ya29.slow-token-1")
+    # A token inside its renewal margin but not expired: one caller renews, the others keep using it meanwhile.
+    started.clear()
+    release.clear()
+    sa._renew_at = 0.0
+    worker = threading.Thread(target=renew_in_background)
+    worker.start()
+    assert started.wait(5)
+    begin = time.monotonic()
+    with gdrive._Deadline(time.monotonic() + 0.05) as guard:
+        assert sa.token(slow_google, guard) == first
+    assert time.monotonic() - begin < 0.05
+    release.set()
+    worker.join(5)
+    assert sa.current().startswith("ya29.slow-token-2")
+
+
+def test_odd_oauth_errors_stay_out_of_the_log(account, caplog):
+    sa = gdrive.ServiceAccount.from_b64(account[2])
+    marker = "ya29.leaked-marker-0123456789"
+    refuse = lambda url, headers, watch=None, body=None: Resp(400, json.dumps({"error": marker}).encode())  # noqa: E731
+    with caplog.at_level(logging.DEBUG), pytest.raises(gdrive.DriveError) as caught, gdrive._Deadline(None) as guard:
+        sa.token(refuse, guard)
+    assert caught.value.code == "gdrive_unavailable" and marker not in caplog.text and "HTTP 400" in caplog.text
+    known = lambda url, headers, watch=None, body=None: Resp(400, json.dumps({"error": "invalid_grant"}).encode())  # noqa: E731
+    with caplog.at_level(logging.DEBUG), pytest.raises(gdrive.DriveError), gdrive._Deadline(None) as guard:
+        sa.token(known, guard)
+    assert "invalid_grant" in caplog.text
+
+
 def test_account_problems_are_named(account, shared, tmp_path):
     from tests.test_gdrive import error as drive_error
     client = gdrive.Drive(gdrive.ServiceAccount.from_b64(account[2]), shared)
@@ -264,6 +321,12 @@ def test_thumbnail_is_proxied_only_for_listed_files_and_cached(client, shared):
     for _ in range(2):
         assert client.get("/api/drive/thumb/img-BBBBBBBBBB").status_code == 404
     assert shared.thumb_calls == 2  # a preview that failed is remembered too
+    shared.add("img-CCCCCCCCCC", "c.png", "image/png", png(), thumb=b"x", thumb_status=404)  # Google lost the preview
+    listing(client)
+    for _ in range(2):
+        r = client.get("/api/drive/thumb/img-CCCCCCCCCC")
+        assert (r.status_code, r.json()["error"]) == (404, "not_found")
+    assert shared.thumb_calls == 3
 
 
 def test_import_mixed_files_from_several_folders(client, shared, tmp_path):
