@@ -35,7 +35,7 @@ class FakeSharedDrive(FakeDrive):
     def __init__(self, public_key):
         super().__init__()
         self.public_key, self.valid, self.issued, self.lifetime = public_key, set(), 0, 3600
-        self.drives, self.thumb_calls = {}, 0
+        self.drives, self.thumb_calls, self.page_size = {}, 0, 3
 
     def add_drive(self, drive_id, name):
         self.drives[drive_id] = name
@@ -96,9 +96,10 @@ class FakeSharedDrive(FakeDrive):
                 kids = [f for f in self.files.values() if f["drive"] == q["driveId"] and f["parent"] == parent]
             kids.sort(key=lambda f: (f["mimeType"] != gdrive.FOLDER_MIME, f["name"]))
             start = int(q.get("pageToken") or 0)
-            out = {"files": [self.entry(f) for f in kids[start:start + 3]]}
-            if start + 3 < len(kids):
-                out["nextPageToken"] = str(start + 3)
+            end = start + self.page_size
+            out = {"files": [self.entry(f) for f in kids[start:end]]}
+            if end < len(kids):
+                out["nextPageToken"] = str(end)
             return Resp(200, json.dumps(out).encode())
         f = self.files.get(p.path.rsplit("/", 1)[-1])
         if f is None or f.get("unshared"):
