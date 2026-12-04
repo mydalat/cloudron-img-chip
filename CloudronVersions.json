@@ -949,6 +949,59 @@
             "creationDate": "Fri, 04 Dec 2026 15:46:00 GMT",
             "ts": "Fri, 04 Dec 2026 15:46:00 GMT",
             "publishState": "published"
+        },
+        "0.6.1": {
+            "manifest": {
+                "id": "vn.chip.img",
+                "title": "img.chip",
+                "author": "mydalat",
+                "tagline": "Remove AI watermarks and AI metadata from images",
+                "description": "Internal tool that removes visible AI watermarks (MI-GAN inpainting) and AI provenance metadata (C2PA, EXIF/XMP, IPTC)\nfrom images with [remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks). Results are stored in an S3 bucket;\noriginals never leave the app's scratch area and are deleted as soon as a job ends.\n",
+                "changelog": "* «Lên Drive»: hai tệp khác nhau trong app nhưng cùng tên và cùng nội dung, gửi cùng lúc vào một thư mục Drive, nay chỉ thành một bản (tệp sau báo «đã có trên Drive»), không còn bản « (1)» thừa.\n* Tệp gửi lỗi rồi được đổi tên trong app: bấm «Thử lại» sẽ lên Drive bằng tên mới, không dùng lại tên cũ đã bị tệp khác chiếm.\n",
+                "postInstallMessage": "The app starts without S3 keys and shows \"S3 not configured\" until they are set:\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN S3_ACCESS_KEY=<access key> S3_SECRET_KEY=<secret key>\n```\n\nOptional: importing from public Google Drive links needs a Google Drive API key (Drive API enabled, key restricted to that API):\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN GDRIVE_API_KEY=<api key>\n```\n\nOptional: the Shared Drive service account (`GDRIVE_SA_JSON_B64`) imports with Viewer access; sending files up with «Lên Drive» needs Contributor on the target Shared Drive. Default upload folders are set in `/app/data/env.sh`.\n\nNon-secret settings (endpoint, bucket, limits) live in `/app/data/env.sh`. Restart the app after editing it.\n",
+                "icon": "file://logo.png",
+                "version": "0.6.1",
+                "upstreamVersion": "0.83.2",
+                "healthCheckPath": "/api/health",
+                "httpPort": 8000,
+                "addons": {
+                    "localstorage": {
+                        "sqlite": {
+                            "paths": [
+                                "/app/data/db/app.db"
+                            ]
+                        }
+                    },
+                    "proxyAuth": {},
+                    "scheduler": {
+                        "cleanup": {
+                            "schedule": "17 * * * *",
+                            "command": "/app/pkg/cleanup-tmp.sh"
+                        }
+                    }
+                },
+                "memoryLimit": 1610612736,
+                "manifestVersion": 2,
+                "minBoxVersion": "10.0.0",
+                "tags": [
+                    "image",
+                    "ai",
+                    "privacy"
+                ],
+                "packagerName": "mydalat",
+                "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "website": "https://github.com/wiltodelta/remove-ai-watermarks",
+                "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
+                "packageUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "mediaLinks": [
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folder.webp",
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folders.webp"
+                ],
+                "dockerImage": "ghcr.io/mydalat/cloudron-img-chip@sha256:7e2cc6b30bd800f8661c587624d442361185f7913121588553a4cf8fb0632403"
+            },
+            "creationDate": "Fri, 04 Dec 2026 16:18:34 GMT",
+            "ts": "Fri, 04 Dec 2026 16:18:34 GMT",
+            "publishState": "published"
         }
     }
 }
