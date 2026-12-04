@@ -1,3 +1,11 @@
+[0.6.0]
+* «Lên Drive»: chọn ảnh, video, nhạc trong một thư mục (hoặc chọn cả thư mục ở màn danh sách, hoặc từ màn xem trước) rồi bấm «Lên Drive» cạnh «Tải về». App đưa đúng bản đã xử lý (ảnh đã gỡ watermark, video đã lồng nhạc) lên thư mục Shared Drive bạn chọn, giữ đúng tên đang hiện trong app.
+* Thư mục mặc định theo loại tệp: không chọn thư mục thì ảnh lên thư mục ảnh mặc định, video và nhạc lên thư mục video mặc định; hộp «Lên Drive» ghi rõ «Ảnh → …, Video → …». Chọn tay một thư mục thì mọi tệp vào đó. Gửi cả thư mục app thì tạo (hoặc dùng lại) thư mục con cùng tên ở nơi đến.
+* Đồng bộ an toàn: tệp đã có trên Drive cùng tên và cùng nội dung thì bỏ qua («đã có trên Drive»); cùng tên khác nội dung thì thêm « (1)». App chỉ thêm tệp và thư mục mới, không sửa, không chuyển, không xoá gì đã có trên Drive. Mỗi tệp được đối chiếu MD5 sau khi lên.
+* Mỗi tệp là một việc trong Hàng chờ, có phần trăm, lỗi rõ và «Thử lại»; gửi từng khúc 8 MiB thẳng từ kho S3, mạng chập chờn thì nối tiếp, không chiếm chỗ xử lý ảnh/video. Tối đa 200 tệp mỗi lượt.
+* Quản trị: tài khoản dịch vụ cần quyền Người đóng góp trở lên trên Shared Drive đích (app báo rõ khi chỉ có quyền xem). Thư mục mặc định đặt bằng `cloudron env set … GDRIVE_UPLOAD_IMAGE_FOLDER_ID=… GDRIVE_UPLOAD_VIDEO_FOLDER_ID=…`; số tệp gửi cùng lúc `GDRIVE_UPLOAD_CONCURRENCY` (mặc định 2).
+* Kỹ thuật: scope tài khoản dịch vụ đổi từ drive.readonly sang drive; đích được kiểm lại (đúng Shared Drive, là thư mục, không trong thùng rác, có quyền thêm) ngay trước mỗi lần gửi; mã thư mục không vào log ứng dụng hay /api/status.
+
 [0.5.0]
 * Chọn tệp thẳng từ Shared Drive: trong «Tải lên» › «Từ Google Drive» có thêm tab «Shared Drive». Chọn một Shared Drive đã chia sẻ cho app, mở từng thư mục (có đường dẫn để quay lại), tìm theo tên, xem ảnh thu nhỏ, rồi tích nhiều ảnh, video, nhạc ở nhiều thư mục khác nhau và bấm «Nhập N tệp». Không cần để tệp ở chế độ công khai.
 * «Chọn tất cả» chọn mọi tệp trong thư mục kể cả phần chưa cuộn tới; bỏ chọn trong thư mục nào chỉ bỏ tệp của thư mục đó; có nút «Bỏ chọn hết». Khi app còn đang chọn, nút nhập ghi «Đang chọn…» và chờ cho đủ, không bao giờ gửi thiếu tệp.
