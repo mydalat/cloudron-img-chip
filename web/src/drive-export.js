@@ -64,7 +64,7 @@ export function exportPlan({ count, kinds, place, defaults, max = Infinity, busy
 // The request body: a chosen place sends everything there; none lets the server use the defaults.
 export function exportBody({ place, items = [], folderIds = [] }) {
   const body = { items, folder_ids: folderIds };
-  if (place) body.target_id = place.folder || place.drive;
+  if (place) Object.assign(body, { target_id: place.folder || place.drive, drive_id: place.drive });
   return body;
 }
 

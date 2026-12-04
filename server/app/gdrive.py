@@ -868,7 +868,7 @@ class Drive:
         return str(data["id"])
 
     def put_file(self, parent: str, drive_id: str, name: str, size: int, mime: str, read: Callable[[int, int], bytes], *,
-                 key: str = "", reserved: Callable[[], set[str]] = set, saved: dict | None = None,
+                 key: str = "", under: str | None = None, reserved: Callable[[], set[str]] = set, saved: dict | None = None,
                  remember: Callable[[dict], None] = lambda _: None, progress: Callable[[int], None] | None = None,
                  stop: threading.Event | None = None, deadline: float | None = None) -> dict:
         """Put size bytes (read(start, end) gives bytes start..end inclusive) into parent as a new file called name.
@@ -876,7 +876,9 @@ class Drive:
         The name taken by other content, a folder, or another upload still under way (reserved(): the names other
         unfinished uploads into parent hold): "name (1).ext", "(2)"…. saved: the session, name and parent of an earlier
         attempt, resumed where Drive stopped unless a copy has landed since or the name is now taken; remember(...) is
-        told each new one. key: the stored file (one upload of it into a folder at a time). Returns {"id", "name",
+        told each new one. key: the stored file (one upload of it into a folder at a time). under: the folder parent
+        must sit directly in (a subfolder made for an app folder). Right before a session is opened or resumed, parent
+        is checked to be still in drive_id (and under): else TARGET_CHANGED and no byte is sent. Returns {"id", "name",
         "exists"}."""
         if size <= 0:
             raise DriveError(422, "invalid", "Tệp rỗng.")
@@ -900,6 +902,8 @@ class Drive:
                         if saved:
                             remember({"session": None, "drive_name": None, "parent": None})
                         return {"id": "", "name": name, "exists": True}
+                    # After waiting for the locks, listing names and hashing: the folder may have moved meanwhile.
+                    self._check_parent(parent, drive_id, under, guard)
                     if final != saved.get("drive_name"):
                         saved = {"session": self._start_upload(parent, final, size, mime, guard), "drive_name": final,
                                  "parent": parent}
@@ -912,6 +916,17 @@ class Drive:
                     continue
                 return {"id": str(meta.get("id") or ""), "name": str(meta.get("name") or final), "exists": False}
         raise UNAVAILABLE.fresh()
+
+    def _check_parent(self, parent: str, drive_id: str, under: str | None, guard: _Deadline) -> None:
+        """The folder about to receive a file is still a folder (not trashed) in drive_id, directly inside under."""
+        if parent == drive_id and under is None:
+            return  # a Shared Drive's root does not move
+        meta = self._json(f"{API}/{quote(parent)}", {"fields": "id,mimeType,driveId,trashed,parents"}, {}, guard)
+        parents = meta.get("parents") if isinstance(meta.get("parents"), list) else []
+        if (meta.get("mimeType") != FOLDER_MIME or meta.get("trashed") or meta.get("driveId") != drive_id
+                or (under is not None and under not in parents)):
+            log.warning("gdrive upload target moved, trashed or left the chosen drive")
+            raise TARGET_CHANGED.fresh()
 
     def _free_name(self, parent: str, drive_id: str, name: str, md5: Callable[[], str], guard: _Deadline,
                    reserved: set[str], current: str | None = None) -> str | None:

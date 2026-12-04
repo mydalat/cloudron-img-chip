@@ -11,6 +11,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
+import app.main as main
 from app import gdrive
 from app.db import Database, new_id
 from tests.s3 import BUCKET, make_bucket
@@ -93,7 +94,7 @@ def test_chosen_folder_takes_every_file_and_whole_folders_get_a_subfolder(env, s
     a = add_item(env, one["id"], "a.png", b"a" * 10)
     b = add_item(env, two["id"], "b.mp4", b"b" * 10, media="video")
     loose = add_item(env, one["id"], "c.png", b"c" * 10)
-    r = export(env, target_id="fold-target0001", items=[loose["id"]], folder_ids=[one["id"], two["id"]])
+    r = export(env, target_id="fold-target0001", drive_id=DRIVE_B, items=[loose["id"]], folder_ids=[one["id"], two["id"]])
     assert r.status_code == 202, r.text
     assert {j["status"] for j in wait_jobs(env, [j["id"] for j in r.json()["jobs"]])} == {"done"}
     assert landed(shared, "fold-target0001") == {"c.png": b"c" * 10}
@@ -137,7 +138,7 @@ def test_viewer_role_is_named_and_retry_works_once_allowed(env, shared):
     f = folder(env)
     item = add_item(env, f["id"], "a.png", b"a" * 10)
     for target in ("fold-viewonly001", DRIVE_B):  # refused when chosen, folder or drive root alike
-        r = export(env, target_id=target, items=[item["id"]])
+        r = export(env, target_id=target, drive_id=DRIVE_B, items=[item["id"]])
         assert (r.status_code, r.json()["error"]) == (403, "gdrive_no_write")
     shared.chunk_faults = [500] * 4
     job, = wait_jobs(env, [export(env, items=[item["id"]]).json()["jobs"][0]["id"]])
@@ -223,9 +224,9 @@ def test_limits_targets_and_defaults_are_checked(tmp_path, shared, account):
             r = export(c, items=items)
             assert (r.status_code, r.json()["error"]) == (422, "gdrive_too_many")
             for target in ("fold-mydrive001", "file-plain00001"):
-                r = export(c, target_id=target, items=items[:1])
+                r = export(c, target_id=target, drive_id=DRIVE_A, items=items[:1])
                 assert (r.status_code, r.json()["error"]) == (422, "gdrive_bad_target")
-            assert export(c, target_id="../x", items=items[:1]).status_code in (400, 422)
+            assert export(c, target_id="../x", drive_id=DRIVE_A, items=items[:1]).status_code in (400, 422)
             assert c.post("/api/drive/exports", json={"items": items[:1]}).status_code == 403  # Origin checked
             video = add_item(c, f["id"], "v.mp4", b"v", media="video")["id"]
             r = export(c, items=[video])
@@ -234,7 +235,7 @@ def test_limits_targets_and_defaults_are_checked(tmp_path, shared, account):
             defaults = c.get("/api/drive/export-defaults").json()
             assert defaults["image"] == {"name": "Ảnh mặc định"} and "error" in defaults["video"]
             assert export(c, items=items[:1]).status_code == 202  # the broken video default does not stop images
-            r = export(c, target_id=DRIVE_A, items=[video])  # a drive's root is a fine choice
+            r = export(c, target_id=DRIVE_A, drive_id=DRIVE_A, items=[video])  # a drive's root is a fine choice
             assert r.status_code == 202
             job, = wait_jobs(c, [r.json()["jobs"][0]["id"]])
             assert job["status"] == "done" and landed(shared, DRIVE_A) == {"v.mp4": b"v"}
@@ -273,7 +274,8 @@ def test_two_exports_at_once_make_one_subfolder_and_distinct_names(env, shared):
     a = add_item(env, f["id"], "a.png", b"one")
     first = export(env, folder_ids=[f["id"]])
     b = add_item(env, f["id"], "a.png", b"two")
-    second = export(env, items=[b["id"]], target_id=[x for x in shared.files.values() if x["name"] == "Song song"][0]["id"])
+    second = export(env, items=[b["id"]], target_id=[x for x in shared.files.values() if x["name"] == "Song song"][0]["id"],
+                    drive_id=DRIVE_A)
     wait_jobs(env, [j["id"] for j in first.json()["jobs"] + second.json()["jobs"]])
     subs = [x for x in shared.files.values() if x["name"] == "Song song"]
     assert len(subs) == 1
@@ -286,7 +288,7 @@ def test_retry_after_the_target_moved_to_another_drive_is_refused(env, shared):
     shared.chunk_faults = [500] * 4
     f = folder(env)
     item = add_item(env, f["id"], "a.png", b"a" * 10)
-    job, = wait_jobs(env, [export(env, target_id="fold-moving00001", items=[item["id"]]).json()["jobs"][0]["id"]])
+    job, = wait_jobs(env, [export(env, target_id="fold-moving00001", drive_id=DRIVE_A, items=[item["id"]]).json()["jobs"][0]["id"]])
     assert job["status"] == "error"
     shared.files["fold-moving00001"].update(drive=DRIVE_B, parent=DRIVE_B)  # moved to another Shared Drive meanwhile
     assert env.post(f"/api/jobs/{job['id']}/retry", headers=ORIGIN, json={}).status_code == 202
@@ -359,7 +361,7 @@ def test_folder_ids_stay_out_of_the_app_log(tmp_path, shared, account, caplog):
             assert "error" in c.get("/api/drive/export-defaults").json()["video"]
             f = folder(c)
             item = add_item(c, f["id"], "a.png", b"a")
-            r = export(c, target_id="fold-notthere001", items=[item["id"]])
+            r = export(c, target_id="fold-notthere001", drive_id=DRIVE_A, items=[item["id"]])
             assert r.status_code >= 400
     app_lines = [r.getMessage() for r in caplog.records if r.name.startswith("img")]
     assert app_lines and not [line for line in app_lines if "fold-" in line or IMAGES in line]
@@ -458,3 +460,40 @@ def test_two_threads_making_the_same_folder_get_one(shared, account):
     for t in threads:
         t.join(10)
     assert len(got) == 2 and got[0] == got[1] and shared.created == 1
+
+
+def nothing_sent_to(shared, drive):
+    return not [x for x in shared.files.values() if x["drive"] == drive and x["mimeType"] != gdrive.FOLDER_MIME] \
+        and not [s for s in shared.sessions.values() if s["drive"] == drive]
+
+
+def test_a_folder_moved_to_another_drive_after_the_dialog_opened_is_refused(env, shared):
+    shared.add("fold-chosen00001", "Đã chọn", gdrive.FOLDER_MIME)  # opened in drive A
+    shared.files["fold-chosen00001"].update(drive=DRIVE_B, parent=DRIVE_B)  # moved before «Đưa …» was pressed
+    f = folder(env)
+    item = add_item(env, f["id"], "a.png", b"a" * 10)
+    r = export(env, target_id="fold-chosen00001", drive_id=DRIVE_A, items=[item["id"]])
+    assert (r.status_code, r.json()["error"]) == (409, "gdrive_target_changed")
+    assert nothing_sent_to(shared, DRIVE_B)
+    r = export(env, target_id="fold-chosen00001", items=[item["id"]])  # the drive it was chosen in is required
+    assert r.status_code == 422
+
+
+def test_a_subfolder_moved_to_another_drive_while_the_file_is_hashed_gets_nothing(env, shared, monkeypatch):
+    shared.add("fold-dest000001", "Đích", gdrive.FOLDER_MIME)
+    shared.add("fold-sub0000001", "Đợt", gdrive.FOLDER_MIME, parent="fold-dest000001")
+    shared.add("file-same-name01", "a.png", "image/png", b"older", parent="fold-sub0000001")  # same name: S3 is hashed
+    f = folder(env, "Đợt")
+    add_item(env, f["id"], "a.png", b"newer" * 10)
+    real = main.Storage.read_range
+
+    def read_range(self, key, start, end):  # someone moves the subfolder to drive B while S3 is read
+        shared.files["fold-sub0000001"].update(drive=DRIVE_B, parent=DRIVE_B)
+        return real(self, key, start, end)
+
+    monkeypatch.setattr(main.Storage, "read_range", read_range)
+    r = export(env, target_id="fold-dest000001", drive_id=DRIVE_A, folder_ids=[f["id"]])
+    assert r.status_code == 202, r.text
+    job, = wait_jobs(env, [r.json()["jobs"][0]["id"]])
+    assert (job["status"], job["error_code"]) == ("error", "gdrive_target_changed")
+    assert nothing_sent_to(shared, DRIVE_B) and shared.puts == 0

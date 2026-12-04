@@ -52,8 +52,8 @@ test('whole folders (types unknown) go when one default works; the cap is shown'
 
 test('the request names the chosen place, a drive root by its id', () => {
   assert.deepEqual(exportBody({ place: null, items: ['i1'] }), { items: ['i1'], folder_ids: [] });
-  assert.deepEqual(exportBody({ place: { drive: 'd1', folder: '' }, folderIds: ['f1'] }), { items: [], folder_ids: ['f1'], target_id: 'd1' });
-  assert.equal(exportBody({ place: { drive: 'd1', folder: 'x1' } }).target_id, 'x1');
+  assert.deepEqual(exportBody({ place: { drive: 'd1', folder: '' }, folderIds: ['f1'] }), { items: [], folder_ids: ['f1'], target_id: 'd1', drive_id: 'd1' });
+  assert.deepEqual(exportBody({ place: { drive: 'd1', folder: 'x1' } }), { items: [], folder_ids: [], target_id: 'x1', drive_id: 'd1' });
 });
 
 test('folders only listing and the already-there notice', () => {

@@ -158,6 +158,7 @@ class RetryIn(BaseModel):
 
 class DriveExportIn(BaseModel):
     target_id: str | None = Field(default=None, max_length=200)  # None: each file to the default folder of its type
+    drive_id: str | None = Field(default=None, max_length=200)  # the Shared Drive target_id was chosen in
     items: list[str] = Field(default_factory=list, max_length=BATCH_MAX)
     folder_ids: list[str] = Field(default_factory=list, max_length=FOLDERS_MAX)
 
@@ -863,8 +864,12 @@ def create_app(
         deadline = time.monotonic() + gdrive.LIST_TIMEOUT_S
         kinds = {export_kind(i) for _, rows in groups for i in rows}
         if body.target_id is not None:
-            drive_ids(body.target_id)
+            if body.drive_id is None:
+                raise ApiError(422, "invalid", "Thiếu Shared Drive của thư mục đã chọn.")
+            drive_ids(body.target_id, body.drive_id)
             chosen = await drive_call(client.write_target, body.target_id, deadline=deadline)
+            if chosen["drive"] != body.drive_id:  # moved to another drive since the dialog listed it
+                raise ApiError(gdrive.TARGET_CHANGED.status, gdrive.TARGET_CHANGED.code, gdrive.TARGET_CHANGED.message)
             targets = {k: chosen for k in kinds}
         else:
             defaults = await default_targets(deadline)
@@ -938,6 +943,7 @@ def create_app(
             size = st.size(item["s3_key"])
             sent[1:] = [size]
             return client.put_file(parent, params["drive"], item["name"], size, mime, read, key=item["id"],
+                                   under=params["target"] if params.get("folder_name") else None,
                                    reserved=lambda: db.drive_names(parent, job["id"]),
                                    saved={k: params.get(k) for k in ("session", "drive_name", "parent")},
                                    remember=remember, progress=lambda n: sent.__setitem__(0, n), stop=stop,
