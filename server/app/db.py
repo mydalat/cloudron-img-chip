@@ -338,17 +338,27 @@ class Database:
                         raise OperationConflict
                     return found["id"]
             for entry in ([parent, job] if parent else [job]):
-                if conn.execute("SELECT 1 FROM folders WHERE id=?", (entry["folder_id"],)).fetchone() is None:
-                    raise FolderMissing
-                values = {"client_upload_id": None, "operation_id": None, "fingerprint": None,
-                          "kind": "clean", "depends_on": None, **entry}
-                values["params"] = json.dumps(entry.get("params", {}), ensure_ascii=False)
-                conn.execute("""INSERT INTO jobs
-                    (id,folder_id,name,size,megapixels,weight,ext,status,created_at,client_upload_id,
-                     kind,params,depends_on,operation_id,fingerprint)
-                    VALUES (:id,:folder_id,:name,:size,:megapixels,:weight,:ext,'queued',:created_at,
-                            :client_upload_id,:kind,:params,:depends_on,:operation_id,:fingerprint)""", values)
+                self._insert_job(conn, entry)
         return job["id"]
+
+    def register_batch(self, jobs: list[dict[str, Any]]) -> None:
+        """All or none: a Google Drive import queues its files in one transaction."""
+        with self.tx() as conn:
+            for job in jobs:
+                self._insert_job(conn, job)
+
+    @staticmethod
+    def _insert_job(conn: sqlite3.Connection, entry: dict[str, Any]) -> None:
+        if conn.execute("SELECT 1 FROM folders WHERE id=?", (entry["folder_id"],)).fetchone() is None:
+            raise FolderMissing
+        values = {"client_upload_id": None, "operation_id": None, "fingerprint": None,
+                  "kind": "clean", "depends_on": None, **entry}
+        values["params"] = json.dumps(entry.get("params", {}), ensure_ascii=False)
+        conn.execute("""INSERT INTO jobs
+            (id,folder_id,name,size,megapixels,weight,ext,status,created_at,client_upload_id,
+             kind,params,depends_on,operation_id,fingerprint)
+            VALUES (:id,:folder_id,:name,:size,:megapixels,:weight,:ext,'queued',:created_at,
+                    :client_upload_id,:kind,:params,:depends_on,:operation_id,:fingerprint)""", values)
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:

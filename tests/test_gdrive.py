@@ -1,6 +1,7 @@
 """Google Drive import against a fake Drive API transport: no network, no real key."""
 
 import json
+import sqlite3
 import threading
 import logging
 import subprocess
@@ -39,6 +40,21 @@ class Resp:
         self.closed = True
 
 
+class HangingResp(Resp):
+    """A read that never gets its data: only the caller's deadline (abort) ends it."""
+
+    def __init__(self):
+        super().__init__(200)
+        self.aborted = threading.Event()
+
+    def abort(self):
+        self.aborted.set()
+
+    def read(self, amt=None):
+        assert self.aborted.wait(30)
+        raise OSError("connection shut down")
+
+
 def error(status, reason):
     return Resp(status, json.dumps({"error": {"code": status, "message": "x", "errors": [{"reason": reason}]}}).encode())
 
@@ -52,7 +68,7 @@ class FakeDrive:
     def add(self, fid, name, mime, body=b"", parent=None, **extra):
         self.files[fid] = {"id": fid, "name": name, "mimeType": mime, "body": body, "parent": parent, **extra}
 
-    def __call__(self, url, headers):
+    def __call__(self, url, headers, watch=None):
         self.calls.append((url, dict(headers)))
         p = urlsplit(url)
         q = {k: v[0] for k, v in parse_qs(p.query).items()}
@@ -72,6 +88,10 @@ class FakeDrive:
         f = self.files.get(fid)
         if f is None:
             return error(404, "notFound")
+        if f.get("hang") == ("media" if q.get("alt") == "media" else "meta"):
+            response = HangingResp()
+            watch(response.abort)
+            return response
         if f.get("resourceKey") and f"{fid}/{f['resourceKey']}" not in headers.get("X-Goog-Drive-Resource-Keys", ""):
             return error(404, "notFound")
         if q.get("alt") == "media":
@@ -383,7 +403,7 @@ def test_too_many_files(client, drive):
 
 def test_key_never_leaks_in_errors_or_logs(drive, caplog, tmp_path):
     caplog.set_level(logging.DEBUG)
-    d = gdrive.Drive(FAKE_KEY, lambda url, headers: error(400, f"keyInvalid {FAKE_KEY}"))
+    d = gdrive.Drive(FAKE_KEY, lambda url, headers, watch=None: error(400, f"keyInvalid {FAKE_KEY}"))
     with pytest.raises(gdrive.DriveError) as caught:
         d.metadata("abcdefghijkl")
     assert caught.value.code == "gdrive_unavailable" and FAKE_KEY not in str(caught.value)
@@ -402,7 +422,7 @@ def test_vetted_connection_refuses_internal_addresses(monkeypatch):
 
 
 def test_drive_errors_are_raised_as_new_instances():
-    drive = gdrive.Drive(FAKE_KEY, lambda url, headers: error(500, "backendError"))
+    drive = gdrive.Drive(FAKE_KEY, lambda url, headers, watch=None: error(500, "backendError"))
     caught = []
     for _ in range(3):
         with pytest.raises(gdrive.DriveError) as info:
@@ -474,3 +494,131 @@ def test_music_folder_busy_while_drive_files_wait(client, drive, video_bytes):
         hold.set()
     job, = wait_jobs(client, [r.json()["jobs"][0]["id"]])
     assert job["status"] == "done", job["error"]
+
+
+def test_link_with_too_many_query_fields_is_refused():
+    with pytest.raises(gdrive.DriveError) as info:
+        gdrive.parse_link("https://drive.google.com/file/d/1AbCdEfGhIjK/view?" + "&".join(f"a{i}=1" for i in range(40)))
+    assert info.value.code == "gdrive_link_unsupported"
+
+
+@pytest.mark.parametrize("hang", ["media", "meta"])
+def test_whole_call_deadline_cuts_a_hanging_read(drive, tmp_path, hang):
+    drive.add("vid-AAAAAAAAAA", "clip.mp4", "video/mp4", b"x" * 100, hang=hang)
+    client = gdrive.Drive(FAKE_KEY, drive)
+    start = time.monotonic()
+    with pytest.raises(gdrive.DriveError) as info:
+        if hang == "meta":
+            client.metadata("vid-AAAAAAAAAA", deadline=time.monotonic() + 0.3)
+        else:
+            client.download("vid-AAAAAAAAAA", None, tmp_path / "out", 1000, deadline=time.monotonic() + 0.3)
+    assert info.value.code == "gdrive_timeout" and time.monotonic() - start < 5
+
+
+def test_listing_deadline_covers_every_page(drive):
+    drive.add(FOLDER, "f", gdrive.FOLDER_MIME)
+    for n in range(12):  # six pages of two
+        drive.add(f"img-{n:010d}", f"{n}.png", "image/png", b"x", FOLDER)
+
+    def slow(url, headers, watch=None):
+        time.sleep(0.2)  # each page answers in time; together they outlast the deadline
+        return drive(url, headers, watch)
+
+    with pytest.raises(gdrive.DriveError) as info:
+        gdrive.Drive(FAKE_KEY, slow).children(FOLDER, deadline=time.monotonic() + 0.5)
+    assert info.value.code == "gdrive_timeout"
+
+
+def test_generic_mime_mp4_is_a_video_that_takes_music(client, drive, video_bytes, tmp_path):
+    song = tmp_path / "song.m4a"
+    subprocess.run(["/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+                    "-c:a", "aac", str(song)], check=True, timeout=15)
+    music = client.get("/api/music").json()["folder_id"]
+    r = client.post(f"/api/folders/{music}/uploads?media=1", files={"file": ("song.m4a", song.read_bytes(), "audio/mp4")},
+                    headers=ORIGIN)
+    track = wait_jobs(client, [r.json()["id"]])[0]["item_id"]
+    drive.add("bin-AAAAAAAAAA", "quay.MP4", "application/octet-stream", video_bytes)
+    f = folder(client)
+    item, = client.post(f"/api/folders/{f['id']}/drive/inspect", json={"url": file_url("bin-AAAAAAAAAA")},
+                        headers=ORIGIN).json()["items"]
+    assert (item["media"], item["supported"]) == ("video", True)
+    r = client.post(f"/api/folders/{f['id']}/drive/import", headers=ORIGIN,
+                    json={"url": file_url("bin-AAAAAAAAAA"), "music_item_id": track})
+    assert r.status_code == 202, r.text
+    job, = wait_jobs(client, [r.json()["jobs"][0]["id"]])
+    assert (job["kind"], job["status"]) == ("video", "done"), job["error"]
+
+
+def test_batch_is_registered_all_or_nothing(client, drive, monkeypatch):
+    for n in range(3):
+        drive.add(f"img-{n:010d}", f"{n}.png", "image/png", png(), FOLDER)
+    drive.add(FOLDER, "f", gdrive.FOLDER_MIME)
+    real, calls = Database._insert_job, []
+
+    def failing(conn, entry):
+        calls.append(entry["id"])
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        real(conn, entry)
+
+    monkeypatch.setattr(Database, "_insert_job", staticmethod(failing))
+    f = folder(client)
+    with pytest.raises(sqlite3.OperationalError):
+        client.post(f"/api/folders/{f['id']}/drive/import", json={"url": FOLDER_URL}, headers=ORIGIN)
+    db = Database(client.settings.db_path)
+    assert [db.get_job(i) for i in calls] == [None, None]
+    assert not any((client.settings.tmp_dir / i).exists() for i in calls)
+
+
+def test_batch_views_use_one_position_pass(client, drive, monkeypatch):
+    hold = threading.Event()
+    drive.add(FOLDER, "f", gdrive.FOLDER_MIME)
+    for n in range(3):
+        drive.add(f"img-{n:010d}", f"{n}.png", "image/png", png(), FOLDER, hold=hold)
+    from app.jobqueue import JobQueue
+    passes = []
+    real = JobQueue.views
+
+    def counted(self, ids):
+        reads = []
+        original = self.db.queued_jobs
+        self.db.queued_jobs = lambda: reads.append(1) or original()
+        try:
+            return real(self, ids)
+        finally:
+            del self.db.queued_jobs
+            passes.append(len(reads))
+
+    monkeypatch.setattr(JobQueue, "views", counted)
+    f = folder(client)
+    try:
+        r = client.post(f"/api/folders/{f['id']}/drive/import", json={"url": FOLDER_URL}, headers=ORIGIN)
+        assert r.status_code == 202 and len(r.json()["jobs"]) == 3
+        assert passes == [1]
+    finally:
+        hold.set()
+    wait_jobs(client, [j["id"] for j in r.json()["jobs"]])
+
+
+def test_concurrent_imports_cannot_share_free_space(client, drive, video_bytes, monkeypatch):
+    hold = threading.Event()
+    drive.add("vid-AAAAAAAAAA", "a.mp4", "video/mp4", video_bytes, hold=hold)
+    drive.add("vid-BBBBBBBBBB", "b.mp4", "video/mp4", video_bytes, hold=hold)
+    reserve = 2.5 * len(video_bytes)
+    monkeypatch.setattr(main, "disk_free_gb", lambda _: client.settings.min_free_disk_gb + 1.5 * reserve / 1024**3)
+    folders = [folder(client, "A"), folder(client, "B")]
+    barrier, results = threading.Barrier(2), []
+
+    def run(f, fid):
+        barrier.wait()
+        results.append(client.post(f"/api/folders/{f['id']}/drive/import", json={"url": file_url(fid)}, headers=ORIGIN))
+
+    threads = [threading.Thread(target=run, args=(f, fid)) for f, fid in zip(folders, ["vid-AAAAAAAAAA", "vid-BBBBBBBBBB"])]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    hold.set()
+    assert sorted(r.status_code for r in results) == [202, 507]
+    accepted = next(r for r in results if r.status_code == 202)
+    wait_jobs(client, [accepted.json()["jobs"][0]["id"]])

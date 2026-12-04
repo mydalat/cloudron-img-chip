@@ -37,6 +37,13 @@ PAGE_SIZE = 1000
 MAX_REDIRECTS = 3
 SOCKET_TIMEOUT_S = 30
 CHUNK = 256 * 1024
+LIST_TIMEOUT_S = 60.0  # metadata plus every files.list page of one inspect or import
+# Generic MIME types Drive gives files it did not recognise: the extension decides what the dialog shows; the content is
+# still checked after download, exactly as for an upload.
+GENERIC_MIMES = {"", "application/octet-stream", "binary/octet-stream", "application/binary", "application/x-binary"}
+EXT_MEDIA = {**dict.fromkeys(("png", "jpg", "jpeg", "webp", "heic", "heif", "avif"), "image"),
+             **dict.fromkeys(("mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp", "mts", "m2ts"), "video"),
+             **dict.fromkeys(("mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "wma"), "audio")}
 IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/avif"}
 _ID = re.compile(r"[A-Za-z0-9_-]{10,200}")
 _RESOURCE_KEY = re.compile(r"[A-Za-z0-9_-]{1,200}")
@@ -87,7 +94,10 @@ def parse_link(url: Any) -> Link:
     host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme not in ("https", "http") or parts.username is not None or port not in (None, 443) or host != "drive.google.com":
         raise UNSUPPORTED.fresh()
-    query = dict(parse_qsl(parts.query, max_num_fields=32))
+    try:
+        query = dict(parse_qsl(parts.query, max_num_fields=32))
+    except ValueError:  # more than 32 fields
+        raise UNSUPPORTED.fresh() from None
     segments = [s for s in parts.path.split("/") if s]
     kind = file_id = None
     if len(segments) >= 3 and segments[0] == "file" and segments[1] == "d":
@@ -128,7 +138,9 @@ def classify(entry: dict, *, music_folder: bool, limits: dict[str, int]) -> dict
         size = None
     media = ("folder" if mime == FOLDER_MIME else "native" if mime.startswith(NATIVE_PREFIX)
              else "image" if mime in IMAGE_MIMES else "video" if mime.startswith("video/")
-             else "audio" if mime.startswith("audio/") else "file" if mime == "application/octet-stream" else "other")
+             else "audio" if mime.startswith("audio/")
+             else EXT_MEDIA.get(str(entry.get("name") or "").rpartition(".")[2].lower(), "file") if mime in GENERIC_MIMES
+             else "other")
     reason = code = None
     if media == "folder":
         reason, code = "Thư mục con không được nhập (chỉ nhập một cấp).", "gdrive_link_unsupported"
@@ -161,7 +173,50 @@ class Response(Protocol):
     def close(self) -> None: ...
 
 
-Transport = Callable[[str, dict[str, str]], Response]
+# transport(url, headers, watch=...): watch(abort) registers how to cut the request from another thread.
+Transport = Callable[..., Response]
+
+
+class _Deadline:
+    """A whole-call time limit: a timer aborts the request in flight, so a read that hangs is cut too."""
+
+    def __init__(self, deadline: float | None) -> None:
+        self.deadline, self.fired = deadline, False
+        self._abort: Callable[[], None] | None = None
+        self._lock = threading.Lock()
+        self._timer: threading.Timer | None = None
+
+    def watch(self, abort: Callable[[], None]) -> None:
+        with self._lock:
+            self._abort = abort
+            fired = self.fired
+        if fired:
+            abort()
+
+    def _fire(self) -> None:
+        with self._lock:
+            self.fired, abort = True, self._abort
+        if abort:
+            try:
+                abort()
+            except OSError:
+                pass
+
+    def __enter__(self) -> "_Deadline":
+        if self.deadline is not None:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TIMEOUT.fresh()
+            self._timer = threading.Timer(remaining, self._fire)
+            self._timer.daemon = True
+            self._timer.start()
+        return self
+
+    def __exit__(self, kind, exc, tb) -> None:
+        if self._timer:
+            self._timer.cancel()
+        if self.fired and kind is not None:
+            raise TIMEOUT.fresh() from None
 
 
 class _VettedHTTPS(http.client.HTTPSConnection):
@@ -186,9 +241,17 @@ class _VettedHTTPS(http.client.HTTPSConnection):
         raise last
 
 
-def https_transport(url: str, headers: dict[str, str]) -> Response:
+def https_transport(url: str, headers: dict[str, str], watch: Callable[[Callable[[], None]], None] | None = None) -> Response:
+    """Each socket operation is bounded by SOCKET_TIMEOUT_S; watch() lets the caller's deadline cut the rest."""
     parts = urlsplit(url)
     conn = _VettedHTTPS(parts.hostname or "", 443, timeout=SOCKET_TIMEOUT_S, context=ssl.create_default_context())
+
+    def abort() -> None:
+        if conn.sock is not None:
+            conn.sock.shutdown(socket.SHUT_RDWR)
+
+    if watch:
+        watch(abort)
     target = parts.path + (f"?{parts.query}" if parts.query else "")
     conn.request("GET", target, headers={**headers, "Accept-Encoding": "identity", "User-Agent": "img.chip"})
     response = conn.getresponse()
@@ -220,7 +283,7 @@ class Drive:
     def redact(self, text: str) -> str:
         return text.replace(self._key, "***") if self._key else text
 
-    def _open(self, path: str, params: dict[str, str], keys: dict[str, str | None]) -> Response:
+    def _open(self, path: str, params: dict[str, str], keys: dict[str, str | None], guard: _Deadline) -> Response:
         """GET an API path; follows redirects to Google content hosts only. Returns a 200 response or raises."""
         url = f"https://{API_HOST}{path}?{urlencode({**params, 'supportsAllDrives': 'true'})}"
         resource_keys = ",".join(f"{i}/{k}" for i, k in keys.items() if k)
@@ -231,9 +294,13 @@ class Drive:
             headers = {"X-Goog-Api-Key": self._key} if urlsplit(url).hostname == API_HOST else {}
             if resource_keys:
                 headers["X-Goog-Drive-Resource-Keys"] = resource_keys
+            if guard.fired:
+                raise TIMEOUT.fresh()
             try:
-                response = self._transport(url, headers)
+                response = self._transport(url, headers, watch=guard.watch)
             except (OSError, http.client.HTTPException) as exc:
+                if guard.fired:
+                    raise TIMEOUT.fresh() from None
                 log.warning("gdrive request failed: %s %s", safe_url(url), type(exc).__name__)
                 raise UNAVAILABLE.fresh() from None
             if response.status in (301, 302, 303, 307, 308):
@@ -268,23 +335,29 @@ class Drive:
             return NOT_PUBLIC.fresh()
         return UNAVAILABLE.fresh()
 
-    def _json(self, path: str, params: dict[str, str], keys: dict[str, str | None]) -> dict:
-        response = self._open(path, params, keys)
+    def _json(self, path: str, params: dict[str, str], keys: dict[str, str | None], guard: _Deadline) -> dict:
+        response = self._open(path, params, keys, guard)
         try:
             data = json.loads(response.read(8 * 1024 * 1024))
         except (ValueError, OSError, http.client.HTTPException):
-            raise UNAVAILABLE.fresh() from None
+            raise (TIMEOUT if guard.fired else UNAVAILABLE).fresh() from None
         finally:
             response.close()
         if not isinstance(data, dict):
             raise UNAVAILABLE.fresh()
         return data
 
-    def metadata(self, file_id: str, resource_key: str | None = None) -> dict:
-        return self._json(f"{API}/{quote(file_id)}", {"fields": FIELDS}, {file_id: resource_key})
+    def metadata(self, file_id: str, resource_key: str | None = None, *, deadline: float | None = None) -> dict:
+        with _Deadline(deadline) as guard:
+            return self._json(f"{API}/{quote(file_id)}", {"fields": FIELDS}, {file_id: resource_key}, guard)
 
-    def children(self, folder_id: str, resource_key: str | None = None, limit: int = LIST_MAX) -> tuple[list[dict], bool]:
-        """One level of a folder, in name order; (entries, truncated)."""
+    def children(self, folder_id: str, resource_key: str | None = None, limit: int = LIST_MAX, *,
+                 deadline: float | None = None) -> tuple[list[dict], bool]:
+        """One level of a folder, in name order; (entries, truncated). deadline covers every page."""
+        with _Deadline(deadline) as guard:
+            return self._children(folder_id, resource_key, limit, guard)
+
+    def _children(self, folder_id: str, resource_key: str | None, limit: int, guard: _Deadline) -> tuple[list[dict], bool]:
         entries: list[dict] = []
         token = ""
         while True:
@@ -292,7 +365,7 @@ class Drive:
                       "fields": f"nextPageToken,files({FIELDS})", "pageSize": str(PAGE_SIZE), "orderBy": "folder,name"}
             if token:
                 params["pageToken"] = token
-            page = self._json(API, params, {folder_id: resource_key})
+            page = self._json(API, params, {folder_id: resource_key}, guard)
             files = page.get("files")
             entries.extend(f for f in (files if isinstance(files, list) else []) if isinstance(f, dict))
             token = page.get("nextPageToken") or ""
@@ -304,19 +377,31 @@ class Drive:
     def download(self, file_id: str, resource_key: str | None, dest: Path, limit: int, *,
                  stop: threading.Event | None = None, deadline: float | None = None,
                  progress: Callable[[int], None] | None = None) -> int:
-        """Stream the file into dest; cut at limit bytes whatever the metadata said. Returns the byte count."""
-        response = self._open(f"{API}/{quote(file_id)}", {"alt": "media"}, {file_id: resource_key})
+        """Stream the file into dest; cut at limit bytes whatever the metadata said, and at deadline even mid-read."""
+        with _Deadline(deadline) as guard:
+            count = self._download(file_id, resource_key, dest, limit, stop, guard, progress)
+            if guard.fired:  # an aborted socket can look like a clean end of file
+                raise TIMEOUT.fresh()
+        if count == 0:
+            raise DriveError(422, "invalid", "Tệp trên Google Drive rỗng.")
+        return count
+
+    def _download(self, file_id: str, resource_key: str | None, dest: Path, limit: int,
+                  stop: threading.Event | None, guard: _Deadline, progress: Callable[[int], None] | None) -> int:
+        response = self._open(f"{API}/{quote(file_id)}", {"alt": "media"}, {file_id: resource_key}, guard)
         count = 0
         try:
             with dest.open("wb") as out:
                 while True:
                     if stop is not None and stop.is_set():
                         raise UNAVAILABLE.fresh()
-                    if deadline is not None and time.monotonic() > deadline:
+                    if guard.fired:
                         raise TIMEOUT.fresh()
                     try:
                         chunk = response.read(CHUNK)
                     except (OSError, http.client.HTTPException) as exc:
+                        if guard.fired:
+                            raise TIMEOUT.fresh() from None
                         log.warning("gdrive download interrupted: %s", type(exc).__name__)
                         raise UNAVAILABLE.fresh() from None
                     if not chunk:
@@ -329,6 +414,4 @@ class Drive:
                         progress(count)
         finally:
             response.close()
-        if count == 0:
-            raise DriveError(422, "invalid", "Tệp trên Google Drive rỗng.")
         return count

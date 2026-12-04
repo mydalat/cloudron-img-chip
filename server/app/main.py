@@ -503,10 +503,12 @@ def create_app(
         in_music = music is not None and music["id"] == folder["id"]
         try:
             link = gdrive.parse_link(url)
-            meta = await run_in_threadpool(drive.metadata, link.id, link.resource_key)
+            deadline = time.monotonic() + gdrive.LIST_TIMEOUT_S  # metadata and every listing page together
+            meta = await run_in_threadpool(drive.metadata, link.id, link.resource_key, deadline=deadline)
             truncated = False
             if meta.get("mimeType") == gdrive.FOLDER_MIME:
-                entries, truncated = await run_in_threadpool(drive.children, link.id, link.resource_key)
+                entries, truncated = await run_in_threadpool(
+                    lambda: drive.children(link.id, link.resource_key, deadline=deadline))
             else:
                 entries = [meta]
         except gdrive.DriveError as exc:
@@ -562,7 +564,6 @@ def create_app(
                                                "gdrive_url": link.canonical, "music": music,
                                                "reserve": int(2.5 * row["size"])})
             jobs.append(job)
-        check_space(sum(j["params"]["reserve"] for j in jobs))
         db, q = state["db"], state["queue"]
 
         def register() -> None:
@@ -571,6 +572,9 @@ def create_app(
                     new_job_dir(job, scratch)
                 # Same guards as submit_checked: the batch's music must not be deleted between the check and the queue.
                 with receiving_lock:
+                    # Checked and reserved in one step (the rows' reserve counts once committed), so two imports at
+                    # once cannot both spend the same free space.
+                    check_space(sum(j["params"]["reserve"] for j in jobs))
                     if folder_id in deleting:
                         raise FOLDER_GONE
                     if music_folder_id and music_folder_id in deleting:
@@ -579,18 +583,18 @@ def create_app(
                     if item_id and (item_id in deleting_items or not db.get_items([item_id])):
                         raise ApiError(404, "music_item_not_found", "Bài nhạc không còn.")
                     try:
-                        for job in jobs:
-                            db.register_jobs(job)
+                        db.register_batch(jobs)
                     except FolderMissing:
                         raise FOLDER_GONE from None
                 scratch.pop_all()
 
         await run_in_threadpool(register)
         await q.kick()
-        views = [q.view(j["id"]) for j in jobs]
+        # One position pass for the whole batch, off the event loop; publishing stays on the loop (Broker).
+        views = await run_in_threadpool(q.views, [j["id"] for j in jobs])
         for view in views:
             if view["status"] == "queued":
-                q._publish_job(view["id"])
+                state["broker"].publish("job", view)
         publish_status()
         log.info("drive import: %d files queued, %d skipped", len(jobs), len(skipped))
         return {"jobs": views, "skipped": skipped}
@@ -604,7 +608,8 @@ def create_app(
         expected = max(1, int(job["size"] or 1))
         received = [0]
         stop = threading.Event()
-        limit = drive_limits()["file"]
+        # The reservation was sized from Drive's byte count: a stream longer than that stops before writing past it.
+        limit = min(drive_limits()["file"], expected)
         task = asyncio.create_task(asyncio.to_thread(
             drive.download, params["gdrive_id"], params.get("resource_key"), raw, limit, stop=stop,
             deadline=time.monotonic() + GDRIVE_TIMEOUT_S, progress=lambda n: received.__setitem__(0, n)))

@@ -132,6 +132,14 @@ class JobQueue:
             return None
         return job_view(job, self.positions().get(job_id) if job["status"] == "queued" else None)
 
+    def views(self, job_ids: list[str]) -> list[dict[str, Any]]:
+        """Several job views with one queue-position pass (view() recomputes positions on every call)."""
+        queued = self.db.queued_jobs()  # one read gives both the rows still waiting and every position
+        positions = {j["id"]: n for n, j in enumerate(queued, start=1)}
+        rows = {j["id"]: j for j in queued}
+        jobs = [j for i in job_ids if (j := rows.get(i) or self.db.get_job(i)) is not None]
+        return [job_view(j, positions.get(j["id"]) if j["status"] == "queued" else None) for j in jobs]
+
     def positions(self) -> dict[str, int]:
         return {j["id"]: n for n, j in enumerate(self.db.queued_jobs(), start=1)}
 
