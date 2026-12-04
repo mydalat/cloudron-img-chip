@@ -843,6 +843,59 @@
             "creationDate": "Fri, 04 Dec 2026 13:18:15 GMT",
             "ts": "Fri, 04 Dec 2026 13:18:15 GMT",
             "publishState": "published"
+        },
+        "0.5.0": {
+            "manifest": {
+                "id": "vn.chip.img",
+                "title": "img.chip",
+                "author": "mydalat",
+                "tagline": "Remove AI watermarks and AI metadata from images",
+                "description": "Internal tool that removes visible AI watermarks (MI-GAN inpainting) and AI provenance metadata (C2PA, EXIF/XMP, IPTC)\nfrom images with [remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks). Results are stored in an S3 bucket;\noriginals never leave the app's scratch area and are deleted as soon as a job ends.\n",
+                "changelog": "* Chọn tệp thẳng từ Shared Drive: trong «Tải lên» › «Từ Google Drive» có thêm tab «Shared Drive». Chọn một Shared Drive đã chia sẻ cho app, mở từng thư mục (có đường dẫn để quay lại), tìm theo tên, xem ảnh thu nhỏ, rồi tích nhiều ảnh, video, nhạc ở nhiều thư mục khác nhau và bấm «Nhập N tệp». Không cần để tệp ở chế độ công khai.\n* «Chọn tất cả» chọn mọi tệp trong thư mục kể cả phần chưa cuộn tới; bỏ chọn trong thư mục nào chỉ bỏ tệp của thư mục đó; có nút «Bỏ chọn hết». Khi app còn đang chọn, nút nhập ghi «Đang chọn…» và chờ cho đủ, không bao giờ gửi thiếu tệp.\n* Tệp nhập từ Shared Drive xử lý y như tệp tải lên: ảnh được gỡ watermark, video hiện bảng chọn nhạc (không chọn nhạc thì chỉ tách tiếng vào «music», chọn nhạc thì lồng nhạc), nhạc vào «music». App chỉ đọc, không sửa hay xoá gì trên Drive.\n* Quản trị: chia sẻ Shared Drive cho tài khoản dịch vụ của app với quyền Người xem; đặt khoá bằng `cloudron env set … GDRIVE_SA_JSON_B64=…`. Chưa có khoá thì tab «Shared Drive» không hiện.\n* Kỹ thuật: service account ký JWT RS256, scope drive.readonly, token giữ trong bộ nhớ và chỉ một request đi gia hạn; khoá và token không vào log, phản hồi, cơ sở dữ liệu hay S3; thêm GET /api/drive/drives, /api/drive/list, /api/drive/thumb/<id>.\n",
+                "postInstallMessage": "The app starts without S3 keys and shows \"S3 not configured\" until they are set:\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN S3_ACCESS_KEY=<access key> S3_SECRET_KEY=<secret key>\n```\n\nOptional: importing from public Google Drive links needs a Google Drive API key (Drive API enabled, key restricted to that API):\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN GDRIVE_API_KEY=<api key>\n```\n\nNon-secret settings (endpoint, bucket, limits) live in `/app/data/env.sh`. Restart the app after editing it.\n",
+                "icon": "file://logo.png",
+                "version": "0.5.0",
+                "upstreamVersion": "0.83.2",
+                "healthCheckPath": "/api/health",
+                "httpPort": 8000,
+                "addons": {
+                    "localstorage": {
+                        "sqlite": {
+                            "paths": [
+                                "/app/data/db/app.db"
+                            ]
+                        }
+                    },
+                    "proxyAuth": {},
+                    "scheduler": {
+                        "cleanup": {
+                            "schedule": "17 * * * *",
+                            "command": "/app/pkg/cleanup-tmp.sh"
+                        }
+                    }
+                },
+                "memoryLimit": 1610612736,
+                "manifestVersion": 2,
+                "minBoxVersion": "10.0.0",
+                "tags": [
+                    "image",
+                    "ai",
+                    "privacy"
+                ],
+                "packagerName": "mydalat",
+                "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "website": "https://github.com/wiltodelta/remove-ai-watermarks",
+                "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
+                "packageUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "mediaLinks": [
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folder.webp",
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folders.webp"
+                ],
+                "dockerImage": "ghcr.io/mydalat/cloudron-img-chip@sha256:ef23e5b4f42352e23a6be41b9092bf01f369543105a05b6f70333f50fc1f83bb"
+            },
+            "creationDate": "Fri, 04 Dec 2026 14:03:12 GMT",
+            "ts": "Fri, 04 Dec 2026 14:03:12 GMT",
+            "publishState": "published"
         }
     }
 }
