@@ -1,3 +1,10 @@
+[0.5.0]
+* Chọn tệp thẳng từ Shared Drive: trong «Tải lên» › «Từ Google Drive» có thêm tab «Shared Drive». Chọn một Shared Drive đã chia sẻ cho app, mở từng thư mục (có đường dẫn để quay lại), tìm theo tên, xem ảnh thu nhỏ, rồi tích nhiều ảnh, video, nhạc ở nhiều thư mục khác nhau và bấm «Nhập N tệp». Không cần để tệp ở chế độ công khai.
+* «Chọn tất cả» chọn mọi tệp trong thư mục kể cả phần chưa cuộn tới; bỏ chọn trong thư mục nào chỉ bỏ tệp của thư mục đó; có nút «Bỏ chọn hết». Khi app còn đang chọn, nút nhập ghi «Đang chọn…» và chờ cho đủ, không bao giờ gửi thiếu tệp.
+* Tệp nhập từ Shared Drive xử lý y như tệp tải lên: ảnh được gỡ watermark, video hiện bảng chọn nhạc (không chọn nhạc thì chỉ tách tiếng vào «music», chọn nhạc thì lồng nhạc), nhạc vào «music». App chỉ đọc, không sửa hay xoá gì trên Drive.
+* Quản trị: chia sẻ Shared Drive cho tài khoản dịch vụ của app với quyền Người xem; đặt khoá bằng `cloudron env set … GDRIVE_SA_JSON_B64=…`. Chưa có khoá thì tab «Shared Drive» không hiện.
+* Kỹ thuật: service account ký JWT RS256, scope drive.readonly, token giữ trong bộ nhớ và chỉ một request đi gia hạn; khoá và token không vào log, phản hồi, cơ sở dữ liệu hay S3; thêm GET /api/drive/drives, /api/drive/list, /api/drive/thumb/<id>.
+
 [0.4.1]
 * Gỡ watermark AI tốt hơn: nâng thư viện xử lý lên remove-ai-watermarks 0.83.2. App nhận và gỡ thêm dấu hiện trên ảnh của MindVideo, Higgsfield, CapCut, 剪映AI và nhãn Samsung Galaxy AI bằng tiếng Anh, Tây Ban Nha, Pháp. Vùng che quanh chữ của dấu rộng hơn một chút nên ảnh sau khi gỡ không còn vết viền mờ của dấu. Ảnh không có dấu vẫn giữ nguyên từng điểm ảnh, tốc độ và bộ nhớ gần như không đổi.
 * Nhạc từ link Facebook/TikTok: khi không lấy được, app nói rõ lý do thay vì câu chung chung — nền tảng bắt đăng nhập khi tải từ máy chủ, video đã bị xoá hoặc để riêng tư, hoặc đang tạm chặn tải — kèm gợi ý tải video về máy rồi chọn «Tải file nhạc».
