@@ -8,7 +8,7 @@
   "postInstallMessage": "file://POSTINSTALL.md",
   "icon": "file://logo.png",
   "version": "0.4.0",
-  "upstreamVersion": "0.78.0",
+  "upstreamVersion": "0.83.2",
   "healthCheckPath": "/api/health",
   "httpPort": 8000,
   "addons": {

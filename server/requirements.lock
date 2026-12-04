@@ -37,7 +37,7 @@ python-dateutil==2.9.0.post0
 python-dotenv==1.2.4
 python-multipart==0.0.34
 PyYAML==6.0.4
-remove-ai-watermarks==0.78.0
+remove-ai-watermarks==0.83.2
 requests==2.34.2
 s3transfer==0.19.3
 six==1.17.0

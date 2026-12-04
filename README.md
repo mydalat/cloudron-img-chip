@@ -1,7 +1,7 @@
 # img.chip cho Cloudron
 
 Gói [Cloudron](https://cloudron.io) cho một công cụ nội bộ gỡ dấu hiện (MI-GAN) và metadata AI (C2PA, EXIF/XMP, IPTC) khỏi ảnh, dùng
-[remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks) 0.78.0 (MIT). Đăng nhập bằng tài khoản Cloudron (`proxyAuth`).
+[remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks) 0.83.2 (MIT). Đăng nhập bằng tài khoản Cloudron (`proxyAuth`).
 Ảnh kết quả lưu ở bucket S3 do người cài chọn; ảnh gốc chỉ nằm trên đĩa tạm của app trong lúc xử lý.
 
 - Nền `cloudron/base:5.1.0` (Ubuntu 24.04, Python 3.12), FastAPI + React 19, SQLite trong `/app/data/db`.

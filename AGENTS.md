@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Gói Cloudron cho **img.chip**: công cụ nội bộ gỡ dấu hiện (MI-GAN) và metadata AI (C2PA, EXIF/XMP, IPTC) khỏi ảnh bằng thư viện
-[`remove-ai-watermarks`](https://github.com/wiltodelta/remove-ai-watermarks) 0.78.0. Ảnh kết quả lưu ở một bucket S3; ảnh gốc chỉ nằm ở
+[`remove-ai-watermarks`](https://github.com/wiltodelta/remove-ai-watermarks) 0.83.2. Ảnh kết quả lưu ở một bucket S3; ảnh gốc chỉ nằm ở
 `/tmp/aiimages/<việc>/` trong lúc xử lý rồi bị xoá. Đọc trước khi sửa.
 
 Repo này và image trên GHCR là **public**: không secret, không dữ liệu khách, không tên miền, IP, tên bucket, endpoint hay đường dẫn hạ tầng
