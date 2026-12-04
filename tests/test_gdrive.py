@@ -1,6 +1,7 @@
 """Google Drive import against a fake Drive API transport: no network, no real key."""
 
 import json
+import threading
 import logging
 import subprocess
 import time
@@ -74,6 +75,8 @@ class FakeDrive:
         if f.get("resourceKey") and f"{fid}/{f['resourceKey']}" not in headers.get("X-Goog-Drive-Resource-Keys", ""):
             return error(404, "notFound")
         if q.get("alt") == "media":
+            if f.get("hold"):
+                assert f["hold"].wait(30)
             if f.get("error"):
                 return error(*f["error"])
             if f.get("redirect"):
@@ -440,3 +443,34 @@ def test_restart_queues_drive_downloads_again(tmp_path):
     assert {db.get_job(j)["status"] for j in (waiting, downloading)} == {"queued"}
     assert sorted(p.name for p in scratch.iterdir()) == sorted([waiting, downloading])
     assert not any((scratch / downloading).iterdir())
+
+
+def test_drive_file_refused_when_scratch_fills_up_after_download(client, drive, video_bytes, monkeypatch):
+    hold = threading.Event()
+    drive.add("vid-AAAAAAAAAA", "clip.mp4", "video/mp4", video_bytes, hold=hold)
+    f = folder(client)
+    r = client.post(f"/api/folders/{f['id']}/drive/import", json={"url": file_url("vid-AAAAAAAAAA")}, headers=ORIGIN)
+    assert r.status_code == 202, r.text
+    monkeypatch.setattr(main, "disk_free_gb", lambda _: 0.1)
+    hold.set()
+    job, = wait_jobs(client, [r.json()["jobs"][0]["id"]])
+    assert (job["status"], job["error_code"]) == ("error", "disk_full")
+    assert not (client.settings.tmp_dir / job["id"]).exists()
+
+
+def test_music_folder_busy_while_drive_files_wait(client, drive, video_bytes):
+    hold = threading.Event()
+    drive.add("vid-AAAAAAAAAA", "clip.mp4", "video/mp4", video_bytes, hold=hold)
+    music = client.get("/api/music").json()["folder_id"]
+    f = folder(client)
+    r = client.post(f"/api/folders/{f['id']}/drive/import", json={"url": file_url("vid-AAAAAAAAAA")}, headers=ORIGIN)
+    assert r.status_code == 202, r.text
+    try:
+        busy = client.delete(f"/api/folders/{music}", headers=ORIGIN)
+        assert (busy.status_code, busy.json()["error"]) == (409, "folder_busy")
+        bulk = client.post("/api/folders/delete", json={"ids": [music]}, headers=ORIGIN).json()
+        assert bulk["skipped"] == [{"id": music, "reason": "folder_busy"}]
+    finally:
+        hold.set()
+    job, = wait_jobs(client, [r.json()["jobs"][0]["id"]])
+    assert job["status"] == "done", job["error"]

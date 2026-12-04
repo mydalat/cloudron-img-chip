@@ -621,6 +621,8 @@ def create_app(
         fresh = inputs.job_record(job["folder_id"], job["name"], size)
         fresh["id"] = job["id"]
         await prepare_upload(fresh, raw, dict(params.get("music") or {}), True, ignore_music=True, audio_to_music=True)
+        # As on the upload path: the file is known now, so its real reservation replaces the one guessed from Drive's size.
+        check_space(max(0, fresh["params"].get("reserve", 0) - params.get("reserve", 0)))
         raw.rename(work / f"source.{fresh['ext']}")
         return {"folder_id": fresh["folder_id"], "kind": fresh.get("kind", "clean"), "ext": fresh["ext"], "weight": fresh["weight"],
                 "megapixels": fresh["megapixels"], "size": size, "depends_on": fresh.get("depends_on"),
@@ -666,7 +668,8 @@ def create_app(
         if not folder or folder["id"] != folder_id:
             return False
         with state["db"].connect() as conn:
-            return conn.execute("""SELECT 1 FROM jobs WHERE kind IN ('video','extract') AND
+            # A Drive file still downloading may turn out to be a video or a track, which needs the music folder.
+            return conn.execute("""SELECT 1 FROM jobs WHERE kind IN ('video','extract','gdrive') AND
                                 status IN ('queued','processing','uploading') LIMIT 1""").fetchone() is not None
 
     def check_space(extra: int = 0) -> None:
