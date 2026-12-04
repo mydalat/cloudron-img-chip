@@ -1,3 +1,10 @@
+[0.4.0]
+* Tải từ Google Drive: nút «Tải lên» trong mỗi thư mục có thêm lựa chọn «Từ Google Drive». Dán link một tệp hoặc một thư mục Drive đã đặt «Bất kỳ ai có đường liên kết», bấm «Xem trước» để thấy tên và dung lượng. Với link thư mục, app liệt kê các tệp ở cấp đầu (không vào thư mục con) kèm ô tích và «Chọn tất cả»; tệp không nhập được (Google Docs, Sheets, Slides, thư mục con, GIF, tệp quá lớn) hiện mờ kèm lý do. Bấm «Tải N tệp» là xong, mỗi lần tối đa 200 tệp.
+* Tệp từ Drive được xử lý y như tệp tải lên từ máy: ảnh được gỡ watermark, video hiện bảng chọn nhạc như hiện nay (không chọn nhạc thì chỉ tách tiếng vào «music», chọn nhạc thì lồng nhạc), nhạc vào thư mục «music». App nhận loại tệp theo nội dung thật, giữ đúng các giới hạn dung lượng và thời lượng, và xoá bản tải về sau khi xử lý.
+* Hàng chờ hiện «Đang tải từ Google Drive» kèm phần trăm cho từng tệp. Một tệp lỗi (chưa công khai, Google tạm chặn tải, quá dung lượng) chỉ báo lỗi riêng tệp đó, các tệp khác vẫn chạy tiếp. App tải từ Drive tối đa hai tệp cùng lúc và không chiếm chỗ của ảnh đang xử lý.
+* Quản trị: cần key Google Drive API, đặt bằng `cloudron env set --app <tên miền app> GDRIVE_API_KEY=…`. Chưa có key thì lựa chọn «Từ Google Drive» không hiện và app vẫn chạy bình thường. Số tệp tối đa mỗi lần nhập đặt bằng `GDRIVE_MAX_FILES` trong env.sh.
+* Kỹ thuật: Drive API v3 chính thức (files.get, files.list, alt=media), key gửi qua header và không bao giờ vào log, phản hồi, cơ sở dữ liệu hay S3; chỉ gọi www.googleapis.com và máy chủ tải của Google, kiểm từng lần chuyển hướng và chặn địa chỉ mạng nội bộ; thêm POST /api/folders/<id>/drive/inspect và /drive/import; /api/status có gdrive_enabled; cổng secret của CI tự kiểm cả GDRIVE_API_KEY.
+
 [0.3.2]
 * Mang đúng bản sửa ghi ở mục 0.3.1 (video .mov quay bằng điện thoại không còn bị báo sai «Nhịp hình hoặc hướng quay đã thay đổi»). Bản 0.3.1 không được phát hành vì image của nó thiếu bản sửa này.
 

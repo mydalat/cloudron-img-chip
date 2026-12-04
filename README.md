@@ -9,6 +9,8 @@ Gói [Cloudron](https://cloudron.io) cho một công cụ nội bộ gỡ dấu 
 - Sau khi cài: điền `/app/data/env.sh` (endpoint, region, bucket, giới hạn) và đặt key bằng
   `cloudron env set --app <tên miền app> S3_ACCESS_KEY=… S3_SECRET_KEY=…`, rồi khởi động lại. Biến đặt bằng `cloudron env set` thắng
   `env.sh`. Thiếu key thì app vẫn chạy và báo «Chưa cấu hình S3».
+- Tải từ Google Drive (tuỳ chọn): đặt key Google Drive API bằng `cloudron env set --app <tên miền app> GDRIVE_API_KEY=…`. Thiếu key thì
+  lựa chọn «Từ Google Drive» không hiện. `GDRIVE_MAX_FILES` trong `env.sh` giới hạn số tệp mỗi lần nhập (mặc định 200).
 - Repo và image là public: không secret nào trong repo, image hay CI. Bật hook gitleaks trước commit đầu tiên:
   `git config core.hooksPath .githooks`.
 
