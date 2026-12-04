@@ -525,11 +525,13 @@ def create_app(
         return music is not None and music["id"] == folder["id"]
 
     # Shared Drives through the service account: browse one level (or search a drive), see thumbnails, then import.
-    seen: collections.OrderedDict[str, None] = collections.OrderedDict()  # ids listed here; only those get thumbnails
+    # ids listed here (only those get thumbnails) -> the listing's thumbnailLink, None when Drive has no preview
+    seen: collections.OrderedDict[str, str | None] = collections.OrderedDict()
+    thumb_slots = asyncio.Semaphore(4)
     thumbs: collections.OrderedDict[str, tuple[float, bytes, str]] = collections.OrderedDict()
 
-    def remember(file_id: str) -> None:
-        seen[file_id] = None
+    def remember(file_id: str, thumb_link: str | None = None) -> None:
+        seen[file_id] = thumb_link
         seen.move_to_end(file_id)
         while len(seen) > SEEN_MAX:
             seen.popitem(last=False)
@@ -553,8 +555,11 @@ def create_app(
         in_music = in_music_folder(into) if into else False
         query = " ".join(q.split())
         deadline = time.monotonic() + gdrive.LIST_TIMEOUT_S
-        entries, token = await drive_call(client.level, drive, folder, query, page, deadline=deadline)
-        crumbs = [] if query or page else await drive_call(client.breadcrumb, drive, folder, deadline=deadline)
+        listing = drive_call(client.level, drive, folder, query, page, deadline=deadline)
+        if query or page:
+            (entries, token), crumbs = await listing, []
+        else:  # both at once: a deep folder's breadcrumb walks one call per level it does not know yet
+            (entries, token), crumbs = await asyncio.gather(listing, drive_call(client.breadcrumb, drive, folder, deadline=deadline))
         items = []
         for entry in entries:
             row = gdrive.classify(entry, music_folder=in_music, limits=drive_limits())
@@ -562,25 +567,35 @@ def create_app(
                 continue
             if row["media"] == "folder":  # a folder here is a place to open, not a file to import
                 row.update(reason=None, code=None)
-            remember(row["id"])
+            link = entry.get("thumbnailLink")
+            thumb = isinstance(link, str) and bool(entry.get("hasThumbnail")) and row["media"] in ("image", "video")
+            remember(row["id"], link if thumb else None)
             items.append({**drive_view(row), "modified": entry.get("modifiedTime") if isinstance(entry.get("modifiedTime"), str) else None,
-                          "thumb": bool(entry.get("hasThumbnail")) and row["media"] in ("image", "video")})
+                          "thumb": thumb})
         return {"items": items, "next": token, "breadcrumb": crumbs}
 
     @app.get("/api/drive/thumb/{file_id}")
     async def shared_thumb(file_id: str) -> Response:
         client = shared_client()
-        if file_id not in seen:
+        link = seen.get(file_id)
+        if not link:  # never listed here, or Drive has no preview for it
             raise NOT_FOUND
         hit = thumbs.get(file_id)
-        if hit and hit[0] > time.monotonic():
-            data, kind = hit[1], hit[2]
-        else:
-            data, kind = await drive_call(client.thumbnail, file_id, deadline=time.monotonic() + THUMB_TIMEOUT_S)
-            thumbs[file_id] = (time.monotonic() + THUMB_TTL_S, data, kind)
+        if not (hit and hit[0] > time.monotonic()):
+            async with thumb_slots:  # a page of previews must not take every worker thread from the rest of the API
+                try:
+                    data, kind = await drive_call(client.thumbnail, link, deadline=time.monotonic() + THUMB_TIMEOUT_S)
+                except ApiError as exc:
+                    if exc.status != 404:
+                        raise
+                    data, kind = b"", ""  # no preview: remembered too, so a missing one is not asked for again
+            hit = thumbs[file_id] = (time.monotonic() + THUMB_TTL_S, data, kind)
             thumbs.move_to_end(file_id)
-            while sum(len(v[1]) for v in thumbs.values()) > THUMB_CACHE_BYTES:
+            while sum(len(v[1]) for v in thumbs.values()) > THUMB_CACHE_BYTES or len(thumbs) > SEEN_MAX:
                 thumbs.popitem(last=False)
+        _, data, kind = hit
+        if not data:
+            raise NOT_FOUND
         return Response(data, media_type=kind, headers={"Cache-Control": f"private, max-age={int(THUMB_TTL_S)}",
                                                          "X-Content-Type-Options": "nosniff"})
 
@@ -606,8 +621,11 @@ def create_app(
                 raise
 
         def read_all() -> list[dict | None]:
-            with ThreadPoolExecutor(SHARED_READERS) as pool:
+            pool = ThreadPoolExecutor(SHARED_READERS)
+            try:
                 return list(pool.map(one, ids))
+            finally:  # after a hard error the reads not started yet are dropped, not waited for
+                pool.shutdown(wait=True, cancel_futures=True)
 
         metas = await drive_call(read_all)
         rows, skipped = [], []

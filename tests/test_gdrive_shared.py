@@ -77,7 +77,7 @@ class FakeSharedDrive(FakeDrive):
         if p.hostname != gdrive.API_HOST:
             self.thumb_calls += 1
             fid = p.path.split("/")[-1].split("=")[0]
-            return Resp(200, self.files[fid]["thumb"], {"Content-Type": "image/png"})
+            return Resp(200, self.files[fid]["thumb"], {"Content-Type": self.files[fid].get("thumb_type", "image/png")})
         if p.path == "/drive/v3/drives":
             ids = sorted(self.drives)
             start = int(q.get("pageToken") or 0)
@@ -151,24 +151,47 @@ def listing(client, drive=DRIVE_A, **params):
     return r.json()
 
 
-def test_token_is_signed_kept_in_memory_and_renewed_before_expiry(account, shared, tmp_path):
+def test_token_is_signed_kept_in_memory_and_renewed_before_expiry(account, shared, monkeypatch):
     sa = gdrive.ServiceAccount.from_b64(account[2])
     assert sa is not None and "PRIVATE" not in repr(sa)
     client = gdrive.Drive(sa, shared)
+    clock = [1000.0]
+    monkeypatch.setattr(gdrive.time, "monotonic", lambda: clock[0])
     client.drives()
+    clock[0] += 3600 - gdrive.TOKEN_EARLY_S - 1
     client.drives()
-    assert shared.issued == 1  # one token for both calls
-    shared.lifetime = gdrive.TOKEN_EARLY_S - 1  # expires inside the renewal margin: every call renews
+    assert shared.issued == 1  # one token while it has more than 5 minutes left
+    clock[0] += 2
+    client.drives()
+    assert shared.issued == 2  # renewed 5 minutes before expiry
+    shared.lifetime = 60  # a short-lived token is renewed half-way, not on every call
     sa.invalidate(sa.current())
     client.drives()
     client.drives()
-    assert shared.issued == 5  # two calls of two pages each
+    assert shared.issued == 3
+    clock[0] += 31
+    client.drives()
+    assert shared.issued == 4
     shared.valid.clear()  # Google revoked the token: one 401, a new token, the call goes through
-    shared.lifetime = 3600
-    sa.invalidate(sa.current())
-    client.drives()
-    shared.valid.clear()
-    assert len(client.drives()) == 2 and shared.issued == 7
+    assert len(client.drives()) == 2 and shared.issued == 5
+
+
+def test_account_problems_are_named(account, shared, tmp_path):
+    from tests.test_gdrive import error as drive_error
+    client = gdrive.Drive(gdrive.ServiceAccount.from_b64(account[2]), shared)
+    real = shared.__call__
+
+    def api_off(url, headers, watch=None, body=None):
+        if gdrive.TOKEN_HOST in url:
+            return real(url, headers, watch, body)
+        return drive_error(403, "accessNotConfigured")
+    with pytest.raises(gdrive.DriveError) as caught:
+        gdrive.Drive(client._sa, api_off).drives()
+    assert caught.value.code == "gdrive_unavailable" and "GDRIVE_SA_JSON_B64" in caught.value.message
+    with pytest.raises(gdrive.DriveError) as caught:
+        gdrive.Drive(client._sa, lambda url, headers, watch=None, body=None:
+                     real(url, headers, watch, body) if gdrive.TOKEN_HOST in url else drive_error(400, "invalid")).drives()
+    assert (caught.value.status, caught.value.code) == (422, "gdrive_bad_request")
 
 
 def test_missing_or_broken_account_keeps_shared_drive_off(tmp_path, shared, caplog):
@@ -206,8 +229,10 @@ def test_browse_drives_folders_pages_and_search(client, shared):
     doc = rest2["items"][-1]
     assert (doc["media"], doc["supported"]) == ("native", False) and doc["reason"]
     assert first["items"][1]["thumb"] is True and first["items"][1]["supported"] is True
+    calls = len(shared.calls)
     deep = listing(client, folder="fold-Old00001")
     assert [c["name"] for c in deep["breadcrumb"]] == ["Sản phẩm", "Cũ"]
+    assert len(shared.calls) == calls + 1  # both folders were listed before: only the listing itself goes to Drive
     found = listing(client, q="ANH-3")
     assert [i["name"] for i in found["items"]] == ["anh-3.png"]  # a search covers the whole drive, not other drives
     assert listing(client, q="it's")["items"] == []  # a quote in the search is escaped, not a broken query
@@ -234,6 +259,11 @@ def test_thumbnail_is_proxied_only_for_listed_files_and_cached(client, shared):
     assert shared.thumb_calls == 1
     thumb_call = next(h for u, h in shared.calls if "lh3.googleusercontent.com" in u)
     assert thumb_call["Authorization"].startswith("Bearer ")
+    shared.add("img-BBBBBBBBBB", "b.png", "image/png", png(), thumb=b"<svg/>", thumb_type="image/svg+xml")  # not a preview type
+    listing(client)
+    for _ in range(2):
+        assert client.get("/api/drive/thumb/img-BBBBBBBBBB").status_code == 404
+    assert shared.thumb_calls == 2  # a preview that failed is remembered too
 
 
 def test_import_mixed_files_from_several_folders(client, shared, tmp_path):

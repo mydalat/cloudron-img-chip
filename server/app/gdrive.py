@@ -19,6 +19,7 @@ import socket
 import ssl
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,13 +82,15 @@ TIMEOUT = DriveError(504, "gdrive_timeout", "Tải từ Google Drive quá lâu, 
 FORBIDDEN = DriveError(403, "gdrive_forbidden", "Tệp không còn được chia sẻ cho app.")
 SA_REFUSED = DriveError(502, "gdrive_unavailable",
                         "Google từ chối service account của app. Quản trị viên cần kiểm tra GDRIVE_SA_JSON_B64.")
+BAD_REQUEST = DriveError(422, "gdrive_bad_request", "Google Drive không nhận yêu cầu này. Mở lại thư mục rồi thử lại.")
 NO_THUMB = DriveError(404, "gdrive_no_thumbnail", "Tệp không có ảnh thu nhỏ.")
 
 TOKEN_HOST = "oauth2.googleapis.com"
 TOKEN_URL = f"https://{TOKEN_HOST}/token"
 SCOPE = "https://www.googleapis.com/auth/drive.readonly"  # read only: the app never writes to or deletes from Drive
 TOKEN_EARLY_S = 300  # a token is renewed this long before it expires
-SHARED_FIELDS = "id,name,mimeType,size,modifiedTime,hasThumbnail"
+SHARED_FIELDS = "id,name,mimeType,size,modifiedTime,hasThumbnail,thumbnailLink,parents"
+FOLDER_TTL_S, FOLDER_CACHE_MAX = 300.0, 2000  # folder names and parents, for breadcrumbs without a call per level
 SHARED_PAGE = 100
 THUMB_MAX = 512 * 1024
 THUMB_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -341,7 +344,7 @@ class ServiceAccount:
 
     def __init__(self, email: str, private_key: rsa.RSAPrivateKey) -> None:
         self.email, self._private = email, private_key
-        self._token, self._expires = "", 0.0
+        self._token, self._renew_at = "", 0.0
         self._lock = threading.Lock()
 
     def __repr__(self) -> str:
@@ -376,11 +379,11 @@ class ServiceAccount:
     def invalidate(self, token: str) -> None:
         with self._lock:
             if self._token == token:
-                self._token, self._expires = "", 0.0
+                self._token, self._renew_at = "", 0.0
 
     def token(self, transport: Transport, guard: _Deadline) -> str:
         with self._lock:
-            if self._token and time.time() < self._expires - TOKEN_EARLY_S:
+            if self._token and time.monotonic() < self._renew_at:
                 return self._token
             now = time.time()
             body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -415,7 +418,8 @@ class ServiceAccount:
                 lifetime = max(0.0, float(data.get("expires_in") or 3600))
             except (TypeError, ValueError):
                 lifetime = 3600.0
-            self._token, self._expires = token, now + lifetime
+            # Renewed 5 minutes before expiry; a lifetime shorter than twice that is renewed half-way instead.
+            self._token, self._renew_at = token, time.monotonic() + lifetime - min(TOKEN_EARLY_S, lifetime / 2)
             return token
 
 
@@ -429,6 +433,8 @@ class Drive:
         self._sa = auth if isinstance(auth, ServiceAccount) else None
         self._key = "" if self._sa else str(auth)
         self._transport = transport or https_transport
+        self._folders: OrderedDict[str, tuple[float, dict]] = OrderedDict()  # id -> (expiry, name/parent/drive)
+        self._folders_lock = threading.Lock()
 
     @property
     def shared(self) -> bool:
@@ -507,7 +513,12 @@ class Drive:
         log.warning("gdrive %s: HTTP %d %s", safe_url(url), response.status, self.redact(",".join(sorted(r for r in reasons if r))))
         if response.status == 429 or reasons & _QUOTA_REASONS:
             return QUOTA.fresh()
-        if self._sa is not None:  # not shared with the service account (any more), or gone
+        if self._sa is not None:
+            if reasons & _KEY_REASONS:  # Drive API off in the account's project, or the account refused
+                return SA_REFUSED.fresh()
+            if response.status == 400:  # a stale page token or a query Drive does not take
+                return BAD_REQUEST.fresh()
+            # not shared with the service account (any more), or gone
             return FORBIDDEN.fresh() if response.status in (401, 403, 404) else UNAVAILABLE.fresh()
         if reasons & _KEY_REASONS or (response.status == 400 and "badRequest" not in reasons):
             return KEY_REFUSED.fresh()
@@ -564,16 +575,36 @@ class Drive:
             page = self._json(API, params, {}, guard)
         files = page.get("files")
         entries = [f for f in (files if isinstance(files, list) else []) if isinstance(f, dict)]
+        for entry in entries:  # the folders listed here are known: opening one needs no call for its breadcrumb
+            if entry.get("mimeType") == FOLDER_MIME and isinstance(entry.get("id"), str):
+                self._keep_folder(entry["id"], {**entry, "driveId": drive_id})
         token = page.get("nextPageToken")
         return entries, token if isinstance(token, str) else ""
 
+    def _keep_folder(self, folder_id: str, meta: dict) -> None:
+        with self._folders_lock:
+            self._folders[folder_id] = (time.monotonic() + FOLDER_TTL_S, meta)
+            self._folders.move_to_end(folder_id)
+            while len(self._folders) > FOLDER_CACHE_MAX:
+                self._folders.popitem(last=False)
+
+    def _folder(self, folder_id: str, guard: _Deadline) -> dict:
+        with self._folders_lock:
+            hit = self._folders.get(folder_id)
+        if hit and hit[0] > time.monotonic():
+            return hit[1]
+        meta = self._json(f"{API}/{quote(folder_id)}", {"fields": "id,name,mimeType,parents,driveId"}, {}, guard)
+        self._keep_folder(folder_id, meta)
+        return meta
+
     def breadcrumb(self, drive_id: str, folder_id: str, *, deadline: float | None = None) -> list[dict[str, str]]:
-        """The folders from the drive's root down to folder_id (the root itself excluded); refuses another drive's."""
+        """The folders from the drive's root down to folder_id (the root itself excluded); refuses another drive's.
+        Folders seen in a listing in the last few minutes cost no call."""
         chain: list[dict[str, str]] = []
         current = folder_id
         with _Deadline(deadline) as guard:
             while current != drive_id and len(chain) < 30:
-                meta = self._json(f"{API}/{quote(current)}", {"fields": "id,name,mimeType,parents,driveId"}, {}, guard)
+                meta = self._folder(current, guard)
                 if meta.get("driveId") != drive_id or meta.get("mimeType") != FOLDER_MIME:
                     raise FORBIDDEN.fresh()
                 chain.append({"id": current, "name": str(meta.get("name") or "")})
@@ -581,12 +612,12 @@ class Drive:
                 current = str(parents[0]) if isinstance(parents, list) and parents else drive_id
         return chain[::-1]
 
-    def thumbnail(self, file_id: str, *, deadline: float | None = None) -> tuple[bytes, str]:
-        """Drive's small preview of a file: (bytes, content type). Its link needs the token, so the app proxies it."""
+    def thumbnail(self, link: str, *, deadline: float | None = None) -> tuple[bytes, str]:
+        """Drive's small preview of a file from the thumbnailLink of a listing: (bytes, content type). The link needs
+        the token, so the app proxies it."""
+        if not isinstance(link, str) or not _allowed(link):
+            raise NO_THUMB.fresh()
         with _Deadline(deadline) as guard:
-            link = self._json(f"{API}/{quote(file_id)}", {"fields": "thumbnailLink"}, {}, guard).get("thumbnailLink")
-            if not isinstance(link, str) or not _allowed(link):
-                raise NO_THUMB.fresh()
             response = self._open("", {}, {}, guard, url=link)
             try:
                 kind = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
