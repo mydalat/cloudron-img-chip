@@ -634,12 +634,14 @@ function NewFolderCard({ onDone, used }) {
 // «Tải lên»: straight to the file picker, or, when Google Drive is configured, a menu of «Từ máy» and «Từ Google Drive».
 function UploadButton({ className, wrapClassName = '', up, onDevice, onDrive, children }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef(null);
   if (!onDrive) return <button className={className} aria-label="Tải lên" onClick={onDevice}>{children}</button>;
-  const pick = action => () => { setOpen(false); action(); };
+  // Focus the trigger first: the menu item is removed, and the dialog returns focus to whatever opened it.
+  const pick = action => () => { trigger.current?.focus(); setOpen(false); action(); };
   return (
     <div className={'menu-wrap ' + wrapClassName} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
       onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); e.currentTarget.querySelector('button').focus(); } }}>
-      <button className={className} aria-label="Tải lên" aria-haspopup="true" aria-expanded={open} onClick={() => setOpen(o => !o)}>{children}</button>
+      <button ref={trigger} className={className} aria-label="Tải lên" aria-haspopup="true" aria-expanded={open} onClick={() => setOpen(o => !o)}>{children}</button>
       {open && <div className={'menu upload-menu' + (up ? ' up' : '')}>
         <button className="btn press" autoFocus onClick={pick(onDevice)}><UploadIcon /> Từ máy</button>
         <button className="btn press" onClick={pick(onDrive)}><DriveIcon /> Từ Google Drive</button>

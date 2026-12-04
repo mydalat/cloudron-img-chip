@@ -12,7 +12,9 @@ export function choiceState(listing, chosen) {
     supported: supported.length,
     count: picked.length,
     bytes: picked.reduce((sum, it) => sum + (it.size || 0), 0),
-    videos: picked.filter(it => it.media === 'video').length,
+    // 'file': Drive gave no usable type or extension; it may be a video, so the music step is offered (the server
+    // checks the content after download and drops the music choice for anything that is not a video).
+    videos: picked.filter(it => it.media === 'video' || it.media === 'file').length,
     tooMany: picked.length > max,
     ids: picked.map(it => it.id),
   };

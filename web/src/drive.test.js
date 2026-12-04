@@ -53,3 +53,10 @@ test('a mixed folder opened in an ordinary folder keeps its tracks: they are cho
   assert.equal(rowNote(listing.items[0]), '');
   assert.equal(rowNote(listing.items[3]), 'Tệp Google Docs không tải được.');
 });
+
+test('a file Drive could not type may be a video, so the music step is offered', () => {
+  const listing = { kind: 'folder', items: [
+    { id: 'v', media: 'video', size: 1, supported: true }, { id: 'f', media: 'file', size: 1, supported: true },
+    { id: 'i', media: 'image', size: 1, supported: true }] };
+  assert.equal(choiceState(listing, initialChoice(listing)).videos, 2);
+});
