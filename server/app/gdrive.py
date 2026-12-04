@@ -876,7 +876,10 @@ class Drive:
         The name taken by other content, a folder, or another upload still under way (reserved(): the names other
         unfinished uploads into parent hold): "name (1).ext", "(2)"…. saved: the session, name and parent of an earlier
         attempt, resumed where Drive stopped unless a copy has landed since or the name is now taken; remember(...) is
-        told each new one. key: the stored file (one upload of it into a folder at a time). under: the folder parent
+        told each new one, and is dropped when name has changed since (the file was renamed in the app). Another
+        upload under way in this process into parent under name or a suffixed one, with the same content: wait for
+        it, then look again (its copy then counts as already there). key: the stored file (one upload of it into a
+        folder at a time). under: the folder parent
         must sit directly in (a subfolder made for an app folder). Right before a session is opened or resumed, parent
         is checked to be still in drive_id (and under): else TARGET_CHANGED and no byte is sent. Returns {"id", "name",
         "exists"}."""
@@ -895,25 +898,42 @@ class Drive:
         with _lock_for(("send", parent, key or name)), _Deadline(deadline) as guard:
             if isinstance(stop, Stop):
                 stop.bind(guard)
-            for _ in range(3):
+            tries = 0
+            while tries < 3:
                 with _lock_for(("names", parent)):  # one naming decision at a time per folder, kept until written down
-                    final = self._free_name(parent, drive_id, name, digest, guard, reserved(), saved.get("drive_name"))
-                    if final is None:
-                        if saved:
-                            remember({"session": None, "drive_name": None, "parent": None})
-                        return {"id": "", "name": name, "exists": True}
-                    # After waiting for the locks, listing names and hashing: the folder may have moved meanwhile.
-                    self._check_parent(parent, drive_id, under, guard)
-                    if final != saved.get("drive_name"):
-                        saved = {"session": self._start_upload(parent, final, size, mime, guard), "drive_name": final,
-                                 "parent": parent}
-                        remember(saved)
+                    twin = self._twin(parent, name, digest)
+                    if twin is None:
+                        final = self._free_name(parent, drive_id, name, digest, guard, reserved(), saved.get("drive_name"))
+                        if final is None:
+                            if saved:
+                                remember({"session": None, "drive_name": None, "parent": None})
+                            return {"id": "", "name": name, "exists": True}
+                        # After waiting for the locks, listing names and hashing: the folder may have moved meanwhile.
+                        self._check_parent(parent, drive_id, under, guard)
+                        if final != saved.get("drive_name"):
+                            saved = {"session": self._start_upload(parent, final, size, mime, guard),
+                                     "drive_name": final, "parent": parent}
+                            remember(saved)
+                        sending = _Sending(digest)
+                        with _SENDING_LOCK:
+                            _SENDING[(parent, final)] = sending
+                if twin is not None:  # the same content is being sent into this folder: wait for it, then look again
+                    while not twin.done.wait(0.2):
+                        if (stop is not None and stop.is_set()) or guard.fired:
+                            raise UNAVAILABLE.fresh()
+                    continue
                 try:
                     meta = self._transfer(saved["session"], size, read, guard, stop, progress)
                 except _SessionGone:
+                    tries += 1
                     saved = {}
                     remember({"session": None, "drive_name": None, "parent": None})
                     continue
+                finally:
+                    with _SENDING_LOCK:
+                        if _SENDING.get((parent, final)) is sending:
+                            del _SENDING[(parent, final)]
+                    sending.done.set()
                 return {"id": str(meta.get("id") or ""), "name": str(meta.get("name") or final), "exists": False}
         raise UNAVAILABLE.fresh()
 
@@ -928,15 +948,20 @@ class Drive:
             log.warning("gdrive upload target moved, trashed or left the chosen drive")
             raise TARGET_CHANGED.fresh()
 
+    @staticmethod
+    def _twin(parent: str, name: str, md5: Callable[[], str]) -> _Sending | None:
+        """An upload under way in this process into parent, under name or a suffixed form of it, with the same content
+        (MD5s are worked out only when such an upload exists)."""
+        pattern = _family(name)[0]
+        with _SENDING_LOCK:
+            near = [s for (folder, final), s in _SENDING.items() if folder == parent and pattern.fullmatch(final)]
+        return next((s for s in near if s.digest() == md5()), None)
+
     def _free_name(self, parent: str, drive_id: str, name: str, md5: Callable[[], str], guard: _Deadline,
                    reserved: set[str], current: str | None = None) -> str | None:
         """The name to send under: None when a copy with the same content is there (any file called name or a
         suffixed name), else current (the name an earlier attempt holds) if still free, else the first free one."""
-        stem, dot, ext = name.rpartition(".")
-        if not dot or not stem:
-            stem, ext = name, ""
-        suffix = f".{ext}" if ext else ""
-        pattern = re.compile(re.escape(stem) + r"(?: \((\d+)\))?" + re.escape(suffix))
+        pattern, stem, suffix = _family(name)
         occupied: set[str] = set()
         sums: set[str] = set()
         entries = [(str(e.get("name") or ""), e.get("mimeType") == FOLDER_MIME, str(e.get("md5Checksum") or ""))
@@ -948,7 +973,7 @@ class Drive:
         if sums and md5() in sums:
             return None
         taken = occupied | reserved
-        if current and current not in taken:
+        if current and current not in taken and pattern.fullmatch(current):  # not when the file was renamed since
             return current
         n = 0
         while (candidate := name if n == 0 else f"{stem} ({n}){suffix}") in taken:
@@ -1103,6 +1128,28 @@ class _lock_for:
             entry[1] -= 1
             if not entry[1]:
                 del _locks[self.key]
+
+
+class _Sending:
+    """An upload under way in this process: its folder, final name, content (MD5, worked out only when asked) and
+    whether it has ended. Another upload of the same content into the same folder waits for it instead of making a
+    second copy under a suffixed name."""
+
+    def __init__(self, digest: Callable[[], str]) -> None:
+        self.digest, self.done = digest, threading.Event()
+
+
+_SENDING: dict[tuple[str, str], _Sending] = {}  # (folder, final name) → upload under way
+_SENDING_LOCK = threading.Lock()
+
+
+def _family(name: str) -> tuple[re.Pattern[str], str, str]:
+    """name and its suffixed forms ("a.png", "a (1).png"…) as a pattern, with the stem and the ".ext" part."""
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem:
+        stem, ext = name, ""
+    suffix = f".{ext}" if ext else ""
+    return re.compile(re.escape(stem) + r"(?: \((\d+)\))?" + re.escape(suffix)), stem, suffix
 
 
 def _md5(read: Callable[[int, int], bytes], size: int, stop: threading.Event | None) -> str:

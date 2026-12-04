@@ -497,3 +497,34 @@ def test_a_subfolder_moved_to_another_drive_while_the_file_is_hashed_gets_nothin
     job, = wait_jobs(env, [r.json()["jobs"][0]["id"]])
     assert (job["status"], job["error_code"]) == ("error", "gdrive_target_changed")
     assert nothing_sent_to(shared, DRIVE_B) and shared.puts == 0
+
+
+def test_two_stored_files_with_the_same_name_and_bytes_land_once(env, shared):
+    one, two = folder(env, "Một"), folder(env, "Hai")
+    a = add_item(env, one["id"], "hinh.png", b"same" * 10)
+    b = add_item(env, two["id"], "hinh.png", b"same" * 10)
+    shared.chunk_faults = ["hold"]  # the first upload waits while the second one decides
+    r = export(env, items=[a["id"], b["id"]])
+    end = time.monotonic() + 5
+    while not shared.sessions and time.monotonic() < end:
+        time.sleep(0.02)
+    time.sleep(1)  # time for the second job to open its own session, if it would
+    shared.release.set()
+    jobs = wait_jobs(env, [j["id"] for j in r.json()["jobs"]])
+    assert sorted(j["status"] for j in jobs) == ["done", "done"]
+    assert landed(shared, IMAGES) == {"hinh.png": b"same" * 10}
+    assert "drive_exists" in [j["stage"] for j in jobs]  # the second one found the first one's copy
+
+
+def test_a_file_renamed_in_the_app_after_a_failed_send_takes_its_new_name(env, shared):
+    f = folder(env)
+    item = add_item(env, f["id"], "cu.png", b"mine" * 10)
+    shared.chunk_faults = [503] * 4  # the session is opened as «cu.png», then the send fails
+    job, = wait_jobs(env, [export(env, items=[item["id"]]).json()["jobs"][0]["id"]])
+    assert job["status"] == "error"
+    assert env.post("/api/items/rename", headers=ORIGIN, json={"items": [{"id": item["id"], "name": "moi.png"}]}).status_code == 200
+    shared.add("file-someone001", "cu.png", "image/png", b"someone else", parent=IMAGES)
+    assert env.post(f"/api/jobs/{job['id']}/retry", headers=ORIGIN, json={}).status_code == 202
+    job, = wait_jobs(env, [job["id"]])
+    names = sorted(x["name"] for x in shared.files.values() if x["parent"] == IMAGES and x["mimeType"] != gdrive.FOLDER_MIME)
+    assert job["status"] == "done" and names == ["cu.png", "moi.png"]
