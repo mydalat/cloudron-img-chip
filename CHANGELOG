@@ -1,3 +1,7 @@
+[0.6.1]
+* «Lên Drive»: hai tệp khác nhau trong app nhưng cùng tên và cùng nội dung, gửi cùng lúc vào một thư mục Drive, nay chỉ thành một bản (tệp sau báo «đã có trên Drive»), không còn bản « (1)» thừa.
+* Tệp gửi lỗi rồi được đổi tên trong app: bấm «Thử lại» sẽ lên Drive bằng tên mới, không dùng lại tên cũ đã bị tệp khác chiếm.
+
 [0.6.0]
 * «Lên Drive»: chọn ảnh, video, nhạc trong một thư mục (hoặc chọn cả thư mục ở màn danh sách, hoặc từ màn xem trước) rồi bấm «Lên Drive» cạnh «Tải về». App đưa đúng bản đã xử lý (ảnh đã gỡ watermark, video đã lồng nhạc) lên thư mục Shared Drive bạn chọn, giữ đúng tên đang hiện trong app.
 * Thư mục mặc định theo loại tệp: không chọn thư mục thì ảnh lên thư mục ảnh mặc định, video và nhạc lên thư mục video mặc định; hộp «Lên Drive» ghi rõ «Ảnh → …, Video → …». Chọn tay một thư mục thì mọi tệp vào đó. Gửi cả thư mục app thì tạo (hoặc dùng lại) thư mục con cùng tên ở nơi đến.
