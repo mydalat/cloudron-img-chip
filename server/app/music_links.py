@@ -24,6 +24,17 @@ _HOSTS = {
     "tiktok": {"tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com"},
 }
 _UNAVAILABLE = "Không lấy được nhạc từ liên kết. Hãy thử lại hoặc tải tệp nhạc lên."
+_NAMES = {"facebook": "Facebook", "tiktok": "TikTok"}
+# Fixed Vietnamese text per failure; never echo yt-dlp output, which carries full URLs with parameters.
+_FAILURES = {
+    "music_link_login": "{name} bắt đăng nhập khi tải từ máy chủ nên không lấy được video này. "
+                        "Hãy tải video về máy rồi chọn \"Tải file nhạc\".",
+    "music_link_gone": "Video này đã bị xoá hoặc để riêng tư nên không lấy được nhạc. "
+                       "Hãy chọn liên kết khác hoặc chọn \"Tải file nhạc\".",
+    "music_link_rate_limited": "{name} đang tạm chặn tải từ máy chủ. Hãy thử lại sau ít phút hoặc chọn \"Tải file nhạc\".",
+}
+LINK_FAILURE_CODES = frozenset({"music_link_unavailable", *_FAILURES})
+_EXIT_CLASSIFIED = 3
 
 
 class LinkError(Exception):
@@ -56,6 +67,36 @@ def validate_source(url: str) -> tuple[str, str]:
         return platform, urlunsplit(("https", host, parts.path, urlencode(query), ""))
     except ValueError:
         raise LinkError("music_link_unsupported", "Chỉ nhận liên kết HTTPS của Facebook hoặc TikTok.") from None
+
+
+def _login_page(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    return host in _HOSTS["facebook"] and parts.path.rstrip("/").split("/")[1:2] in (["login"], ["login.php"], ["checkpoint"])
+
+
+def classify_failure(error: str) -> str:
+    """Map a yt-dlp error text to a failure code, so the user hears why the link did not work."""
+    text = error.lower()
+    _, marker, rest = error.partition("Unsupported URL: ")
+    if marker and rest.split() and _login_page(rest.split()[0]):
+        return "music_link_login"
+    if ("registered users" in text or "logged-in" in text or "login required" in text
+            or "requires authentication" in text or "log in" in text):
+        return "music_link_login"
+    if "429" in text or "too many requests" in text or "rate-limit" in text or "rate limit" in text:
+        return "music_link_rate_limited"
+    if any(sign in text for sign in ("private", "has been removed", "been deleted", "video unavailable",
+                                     "content isn't available", "content is not available",
+                                     "no longer available", "http error 404", "http error 410")):
+        return "music_link_gone"
+    return "music_link_unavailable"
+
+
+def failure(code: str, platform: str) -> "LinkError":
+    if code not in _FAILURES:
+        return LinkError()
+    return LinkError(code, _FAILURES[code].format(name=_NAMES.get(platform, "Nền tảng")))
 
 
 def _public_peer(address):
@@ -179,6 +220,8 @@ def _fetch(url, work):
         ):
             # These share links can redirect to a Reel/Watch URL before extraction.
             with client.urlopen(source) as response:
+                if _login_page(response.url):
+                    raise LinkError("music_link_login")
                 redirected_platform, source = validate_source(response.url)
             if redirected_platform != platform:
                 raise LinkError()
@@ -207,6 +250,9 @@ async def download(url: str, work: Path) -> tuple[Path, str]:
                 except ProcessLookupError:
                     pass
                 await process.wait()
+        if process.returncode == _EXIT_CLASSIFIED:
+            code = json.loads(stdout)
+            raise failure(code if isinstance(code, str) else "", validate_source(source)[0])
         media = scratch / "media"
         if process.returncode or not media.is_file() or not 0 < media.stat().st_size <= MAX_BYTES:
             raise LinkError()
@@ -216,7 +262,7 @@ async def download(url: str, work: Path) -> tuple[Path, str]:
         return media, title
     except BaseException as exc:
         shutil.rmtree(scratch, ignore_errors=True)
-        if isinstance(exc, (OSError, ValueError, TimeoutError)):
+        if isinstance(exc, (OSError, ValueError, TimeoutError)) and not isinstance(exc, LinkError):
             raise LinkError() from None
         raise
 
@@ -231,5 +277,10 @@ if __name__ == "__main__":
         sys.addaudithook(_restrict_process)
         title = _fetch(sys.stdin.buffer.read(4097).decode(), Path.cwd())
         print(json.dumps(title), flush=True)
-    except Exception:
-        sys.exit(1)
+    except LinkError as exc:
+        print(json.dumps(exc.code), flush=True)
+        sys.exit(_EXIT_CLASSIFIED if exc.code in _FAILURES else 1)
+    except Exception as exc:
+        code = classify_failure(str(exc))
+        print(json.dumps(code), flush=True)
+        sys.exit(_EXIT_CLASSIFIED if code in _FAILURES else 1)

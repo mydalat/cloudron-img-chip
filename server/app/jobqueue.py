@@ -30,6 +30,7 @@ from .config import Settings
 from .db import Database, MusicConflict, new_id, now
 from .storage import CONTENT_TYPES
 from .events import Broker
+from .music_links import LINK_FAILURE_CODES
 from .views import item_view, job_view
 
 log = logging.getLogger("img.queue")
@@ -167,7 +168,7 @@ class JobQueue:
                     if not parent or parent["status"] != "done":
                         params = json.loads(job["params"])
                         code = (parent or {}).get("error_code") or "music_item_not_found"
-                        keep = bool(params.get("link_dependency") and code == "music_link_unavailable")
+                        keep = bool(params.get("link_dependency") and code in LINK_FAILURE_CODES)
                         self._dependency_failed(job, keep, code, (parent or {}).get("error"))
                         continue
                     params = json.loads(job["params"])

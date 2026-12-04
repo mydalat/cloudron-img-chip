@@ -157,3 +157,68 @@ def test_native_hls_counts_manifest_and_all_segments(monkeypatch, tmp_path):
     assert budget.remaining == 0
     assert hosts == ["fixture.invalid"] * 3
     assert (tmp_path / "media").read_bytes() == b"aaabbb"
+
+
+@pytest.mark.parametrize(("error", "code"), [
+    ("ERROR: Unsupported URL: https://www.facebook.com/login/?next=https%3A%2F%2Fm.facebook.com%2Fstory.php%3Fid%3D1",
+     "music_link_login"),
+    ("ERROR: [facebook] 123: This video is only available for registered users. Use --cookies", "music_link_login"),
+    ("ERROR: [facebook] 123: No video found. Check if this post is accessible in your browser without being logged-in.",
+     "music_link_login"),
+    ("ERROR: [facebook] 123: This video is age-restricted and requires authentication", "music_link_login"),
+    ("ERROR: [TikTok] 7: This post may not be comfortable for some audiences. Log in for access", "music_link_login"),
+    ("ERROR: [facebook] 123: Video unavailable. This content isn't available right now", "music_link_gone"),
+    ("ERROR: [TikTok] 7: This video is private", "music_link_gone"),
+    ("ERROR: Unable to download webpage: HTTP Error 404: Not Found", "music_link_gone"),
+    ("ERROR: Unable to download webpage: HTTP Error 429: Too Many Requests", "music_link_rate_limited"),
+    ("ERROR: Unsupported URL: https://www.facebook.com/unsupported", "music_link_unavailable"),
+    ("ERROR: [facebook] 123: Cannot parse data", "music_link_unavailable"),
+])
+def test_classify_failure(error, code):
+    assert links.classify_failure(error) == code
+
+
+def test_failure_messages_are_fixed_and_name_the_platform():
+    login = links.failure("music_link_login", "facebook")
+    assert login.code == "music_link_login"
+    assert login.message == ("Facebook bắt đăng nhập khi tải từ máy chủ nên không lấy được video này. "
+                             'Hãy tải video về máy rồi chọn "Tải file nhạc".')
+    assert "TikTok" in links.failure("music_link_rate_limited", "tiktok").message
+    assert links.failure("music_link_gone", "facebook").code == "music_link_gone"
+    assert links.failure("anything else", "facebook").code == "music_link_unavailable"
+    for code in links.LINK_FAILURE_CODES - {"music_link_unavailable"}:
+        assert "http" not in links.failure(code, "facebook").message
+
+
+@pytest.mark.parametrize(("url", "login"), [
+    ("https://www.facebook.com/login/?next=x", True), ("https://m.facebook.com/login.php?next=x", True),
+    ("https://www.facebook.com/checkpoint/1", True), ("https://www.facebook.com/loginpage/video", False),
+    ("https://m.facebook.com/story.php?story_fbid=1&id=2", False), ("https://other.invalid/login", False),
+])
+def test_login_page(url, login):
+    assert links._login_page(url) is login
+
+
+def test_share_link_redirected_to_login_reports_login(monkeypatch, tmp_path):
+    memory_https(monkeypatch, iter([
+        b"HTTP/1.1 302 Found\r\nLocation: https://m.facebook.com/story.php?story_fbid=1&id=2\r\nContent-Length: 0\r\n\r\n",
+        b"HTTP/1.1 302 Found\r\nLocation: https://www.facebook.com/login/?next=x\r\nContent-Length: 0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]))
+    with pytest.raises(links.LinkError) as error:
+        links._fetch("https://www.facebook.com/share/r/sample/", tmp_path)
+    assert error.value.code == "music_link_login"
+
+
+def test_classified_helper_exit_becomes_specific_error(monkeypatch, tmp_path):
+    create = asyncio.create_subprocess_exec
+
+    async def login_helper(*argv, **kwargs):
+        return await create(sys.executable, "-c", "print('\"music_link_login\"'); raise SystemExit(3)", **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", login_helper)
+    with pytest.raises(links.LinkError) as error:
+        asyncio.run(links.download("https://" + "www.facebook.com/share/r/sample/", tmp_path))
+    assert error.value.code == "music_link_login"
+    assert error.value.message.startswith("Facebook bắt đăng nhập")
+    assert not list(tmp_path.iterdir())
