@@ -6,18 +6,17 @@ import { SharedDrivePicker } from './shared-drive-picker.jsx';
 
 const TABS = [{ value: 'link', label: 'Dán link' }, { value: 'shared', label: 'Shared Drive' }];
 
-// «Từ Google Drive»: a public link (API key) or the Shared Drives shared with the app's service account. A source the
-// server is not configured for says so instead of its form.
+// «Từ Google Drive»: a public link (API key) or the Shared Drives shared with the app's service account. The tabs show
+// only when both are configured; a source the server lacks is not offered, a line says it is not configured.
 export function DriveForm({ linkEnabled, sharedEnabled, ...props }) {
-  const [tab, setTab] = useState(linkEnabled || !sharedEnabled ? 'link' : 'shared');
-  const enabled = tab === 'link' ? linkEnabled : sharedEnabled;
+  const [picked, setTab] = useState('link');
+  const tab = linkEnabled && sharedEnabled ? picked : sharedEnabled ? 'shared' : 'link';
   return <div className={'modal music-form drive-form' + (tab === 'shared' ? ' drive-shared' : '')}>
     <h2>Tải từ Google Drive</h2>
-    <Segmented label="Nguồn Google Drive" value={tab} onChange={setTab} options={TABS} />
-    {!enabled ? <div className="drive-pane">
-      <div className="music-body"><p className="tmeta drive-off" role="status">{tab === 'link' ? 'Chưa cấu hình link Google Drive.' : 'Chưa cấu hình Shared Drive.'}</p></div>
-      <div className="modal-actions"><button type="button" className="btn press" onClick={props.onCancel}>Đóng</button></div>
-    </div> : tab === 'link' ? <LinkForm {...props} /> : <SharedDrivePicker {...props} />}
+    {linkEnabled && sharedEnabled
+      ? <Segmented label="Nguồn Google Drive" value={tab} onChange={setTab} options={TABS} />
+      : <p className="tmeta drive-off">{linkEnabled ? 'Chưa cấu hình Shared Drive.' : 'Chưa cấu hình link Google Drive.'}</p>}
+    {tab === 'link' ? <LinkForm {...props} /> : <SharedDrivePicker {...props} />}
   </div>;
 }
 

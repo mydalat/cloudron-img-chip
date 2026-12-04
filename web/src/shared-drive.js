@@ -54,6 +54,17 @@ export function importLabel(choice) {
   return choice.count ? 'Nhập ' + choice.count + ' tệp' : 'Chưa chọn tệp';
 }
 
+// «Chọn tất cả» covers the whole place, not only the pages scrolled to: fetch the rest first. Stops once more files
+// than one import may hold are known (the cap message shows then); fetchPage(token) → { items, next }.
+export async function collectAll(fetchPage, items, next, limit = Infinity) {
+  while (next && importable(items).length <= limit) {
+    const page = await fetchPage(next);
+    items = appendPage(items, page.items);
+    next = page.next;
+  }
+  return { items, next };
+}
+
 // Rows arrive page by page; a page fetched twice (a fast double scroll) must not repeat rows.
 export function appendPage(items, page) {
   const seen = new Set(items.map(it => it.id));

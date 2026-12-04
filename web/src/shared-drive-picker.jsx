@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from './api.js';
 import { mediaLabel, rowNote, sizeLabel } from './drive.js';
-import { appendPage, importLabel, listPath, placeState, setAll, sharedChoice, toggle } from './shared-drive.js';
+import { appendPage, collectAll, importLabel, listPath, placeState, setAll, sharedChoice, toggle } from './shared-drive.js';
 
 const Svg = (d) => function Icon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>; };
 const BackIcon = Svg(<path d="M15 18l-6-6 6-6" />);
@@ -68,7 +68,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
         crumbs: page || search ? prev.crumbs : data.breadcrumb, loading: false, error: '' }));
       if (!page && !search && !place.trail) setPlace(p => (p === place ? { ...p, trail: data.breadcrumb } : p));
     } catch (err) {
-      if (!controller.signal.aborted) setList(prev => ({ ...prev, loading: false, error: err.message }));
+      if (!controller.signal.aborted) setList(prev => ({ ...prev, loading: false, error: err.message, errorCode: err.code }));
     }
   }
 
@@ -119,6 +119,25 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
     else go(null);
   }
 
+  // «Chọn tất cả»: on also covers the pages not loaded yet (they are fetched first, the list shows them too).
+  async function tickAll(on) {
+    if (!on || !list.next) { setChosen(c => setAll(c, list.items, on)); return; }
+    loader.current?.abort();
+    const controller = new AbortController();
+    loader.current = controller;
+    setList(prev => ({ ...prev, loading: true, error: '' }));
+    const fetchPage = page => request(listPath({ drive: place.drive.id, folder: place.folder, query: search, page, into: folderId }),
+      'GET', undefined, controller.signal);
+    try {
+      const all = await collectAll(fetchPage, list.items, list.next, maxFiles);
+      if (controller.signal.aborted) return;
+      setList(prev => ({ ...prev, items: all.items, next: all.next, loading: false }));
+      setChosen(c => setAll(c, all.items, true));
+    } catch (err) {
+      if (!controller.signal.aborted) setList(prev => ({ ...prev, loading: false, error: err.message }));
+    }
+  }
+
   async function submit() {
     if (!choice.count || choice.tooMany) return;
     setBusy(true); setError('');
@@ -152,9 +171,9 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
       <div className="drive-list">
         <div className="drive-head">
           <span className="drive-title" title={where}>{where}</span>
-          {here.files > 0 && <label className="check-all"><span className="check"><input type="checkbox" checked={here.all}
+          {here.files > 0 && <label className="check-all" aria-busy={list.loading}><span className="check"><input type="checkbox" checked={here.all}
             ref={el => { if (el) el.indeterminate = here.some; }}
-            onChange={e => setChosen(c => setAll(c, list.items, e.target.checked))} /><span /></span>Chọn tất cả{search ? '' : ' trong thư mục'}</label>}
+            disabled={list.loading} onChange={e => tickAll(e.target.checked)} /><span /></span>Chọn tất cả{search ? '' : ' trong thư mục'}</label>}
         </div>
         <ul ref={scroller} aria-label={where} aria-busy={list.loading || drives === null}>
           {!place && drives === null && <li className="drive-empty" role="status">Đang tải danh sách Shared Drive…</li>}
@@ -186,7 +205,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
           {place && !list.loading && !list.error && !list.items.length && <li className="drive-empty">{search ? 'Không có tệp nào khớp.' : 'Thư mục trống.'}</li>}
           {place && list.loading && <li className="drive-empty" role="status">Đang tải…</li>}
           {list.error && <li className="drive-empty"><span className="music-error" role="alert">{list.error}</span>
-            <button type="button" className="btn press" onClick={() => load(list.items.length ? list.next : '')}>Thử lại</button></li>}
+            <button type="button" className="btn press" onClick={() => load(list.items.length && list.next && list.errorCode !== 'gdrive_bad_request' ? list.next : '')}>Thử lại</button></li>}
           {place && list.next && !list.loading && !list.error && <li ref={sentinel} className="drive-more">
             <button type="button" className="btn press" onClick={() => load(list.next)}>Tải thêm</button></li>}
         </ul>

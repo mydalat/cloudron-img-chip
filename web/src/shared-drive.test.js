@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendPage, importLabel, listPath, placeState, setAll, sharedChoice, toggle } from './shared-drive.js';
+import { appendPage, collectAll, importLabel, listPath, placeState, setAll, sharedChoice, toggle } from './shared-drive.js';
 
 const img = (id, extra = {}) => ({ id, name: id + '.png', media: 'image', supported: true, ...extra });
 
@@ -34,4 +34,18 @@ test('sharedChoice counts videos and the cap', () => {
 
 test('appendPage drops rows already shown', () => {
   assert.deepEqual(appendPage([img('a'), img('b')], [img('b'), img('c')]).map(it => it.id), ['a', 'b', 'c']);
+});
+
+test('collectAll fetches every remaining page, or stops past the cap', async () => {
+  const pages = { p2: { items: [img('c'), img('d')], next: 'p3' }, p3: { items: [img('e')], next: '' } };
+  const asked = [];
+  const fetchPage = async token => { asked.push(token); return pages[token]; };
+  const all = await collectAll(fetchPage, [img('a'), img('b')], 'p2');
+  assert.deepEqual(all.items.map(it => it.id), ['a', 'b', 'c', 'd', 'e']);
+  assert.equal(all.next, '');
+  assert.deepEqual(asked, ['p2', 'p3']);
+  const capped = await collectAll(fetchPage, [img('a'), img('b')], 'p2', 3);
+  assert.deepEqual(capped.items.map(it => it.id), ['a', 'b', 'c', 'd']);
+  assert.equal(capped.next, 'p3');
+  assert.deepEqual(setAll(new Map(), all.items, true).size, 5);
 });
