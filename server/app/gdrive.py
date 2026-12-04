@@ -446,7 +446,7 @@ class ServiceAccount:
             reason = data.get("error") if isinstance(data, dict) else None
             # Only OAuth's own error codes reach the log: any other text in the field could echo something secret.
             log.warning("gdrive service account token refused: HTTP %d %s", response.status,
-                        reason if reason in _OAUTH_ERRORS else "")
+                        reason if isinstance(reason, str) and reason in _OAUTH_ERRORS else "")
             if response.status == 429:
                 raise QUOTA.fresh()
             raise (SA_REFUSED if response.status in (400, 401, 403) else UNAVAILABLE).fresh()

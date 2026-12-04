@@ -231,6 +231,10 @@ def test_odd_oauth_errors_stay_out_of_the_log(account, caplog):
     with caplog.at_level(logging.DEBUG), pytest.raises(gdrive.DriveError), gdrive._Deadline(None) as guard:
         sa.token(known, guard)
     assert "invalid_grant" in caplog.text
+    odd = lambda url, headers, watch=None, body=None: Resp(403, json.dumps({"error": {"marker": marker}}).encode())  # noqa: E731
+    with caplog.at_level(logging.DEBUG), pytest.raises(gdrive.DriveError) as caught, gdrive._Deadline(None) as guard:
+        sa.token(odd, guard)
+    assert caught.value.code == gdrive.SA_REFUSED.code and marker not in caplog.text
 
 
 def test_account_problems_are_named(account, shared, tmp_path):
