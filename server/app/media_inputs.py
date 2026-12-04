@@ -135,8 +135,6 @@ def reject_music_options(fields: dict) -> None:
 async def prepare_video(job: dict, info: dict, fields: dict, attached: Path, *,
                         db: Database, music_id: str, settings: Settings, slots: int) -> dict | None:
     """Extract original audio when no song is selected, or prepare a video with replacement audio."""
-    from .media_processor import can_copy
-
     choices = sum(bool(fields.get(k)) for k in MUSIC_SOURCES)
     if not choices:
         prepare_extract(job, info)
@@ -159,7 +157,8 @@ async def prepare_video(job: dict, info: dict, fields: dict, attached: Path, *,
     else:
         dependency, choice = choose_music(db, music_id, fields, start)
 
-    weight = 1 if can_copy(info) else min(2, slots)
+    # Every video with music is encoded once to the Reel standard.
+    weight = min(2, slots)
     if info["width"] * info["height"] > 1920 * 1080:
         weight = slots
     reserve = max(job["size"], int(info["duration"] * 2_600_000)) + settings.max_audio_mb * MIB

@@ -420,11 +420,15 @@ class JobQueue:
                                    "Tệp vượt thời lượng cho phép.")
         threads = max(1, self.threads * job["weight"])
         seconds_per_second = 2.0
-        if not extract and not media.can_copy(info):
+        if not extract:
             megapixels = info["width"] * info["height"] / 1_000_000
-            fps = float(media.ratio(info["fps"]))
-            # Include the second tone map for the full-length SSIM reference.
-            seconds_per_second = max(2.0, megapixels * fps / 25 * (4 if info.get("hdr") else 2))
+            width, height = media.reel_size(info["width"], info["height"])
+            # Every video with music is encoded once with x264 preset slow at 30 fps, then decoded twice more for the
+            # SSIM reference. Measured on 4 CPUs: 4.3 s per second of 1080p SDR, 7 s per second of 4K HLG; this
+            # allows 2-4x that.
+            encode = width * height / 1_000_000 * media.REEL_FPS / 25
+            decode = megapixels * float(media.ratio(info["fps"])) / 25 * (2 if info.get("hdr") else 1)
+            seconds_per_second = max(3.0, 3 * encode + decode)
             if megapixels > 2.1:
                 # Large videos acquire every slot. Release RAM retained by idle image workers.
                 stop_executor(self.executor)

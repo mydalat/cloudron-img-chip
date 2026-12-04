@@ -43,8 +43,8 @@ def _float(name: str, default: float) -> float:
 
 
 def _preset() -> str:
-    preset = os.getenv("VIDEO_PRESET", "fast").strip()
-    return preset if preset in {"veryfast", "faster", "fast", "medium", "slow"} else "fast"
+    preset = os.getenv("VIDEO_PRESET", "slow").strip()
+    return preset if preset in {"veryfast", "faster", "fast", "medium", "slow"} else "slow"
 
 
 def _bitrate() -> str:
@@ -68,7 +68,7 @@ class Settings:
     max_audio_s: float = 600
     video_timeout_s: float = 0
     video_crf: int = 17
-    video_preset: str = "fast"
+    video_preset: str = "slow"
     audio_bitrate: str = "256k"
     quality_min_ssim: float = 0.98
     retry_keep_min: float = 30

@@ -24,10 +24,30 @@ def _resampler() -> str:
     return "aresample=48000:resampler=soxr" if b"--enable-libsoxr" in version else "aresample=48000"
 
 
-def can_copy(info: dict) -> bool:
-    return ("mov" in info["format"]["format_name"].split(",") and
-            info["video"].get("pix_fmt") in ("yuv420p", "yuvj420p") and
-            info["codec"] in ("h264", "hevc") and not info["hdr"])
+# The Meta Reel standard for every video with replacement music: H.264 High 4.2, 30 fps constant, closed 2 s GOP, AAC 48 kHz.
+REEL_FPS = 30
+REEL_AUDIO_BITRATE = "192k"
+# H.264 level 4.2 allows 8704 macroblocks per frame and no side longer than sqrt(8 * 8704) macroblocks.
+MAX_MACROBLOCKS, MAX_SIDE_MACROBLOCKS = 8704, 263
+REEL_LONG_SIDE = 1920
+
+
+def _fits_level(width: int, height: int) -> bool:
+    mw, mh = -(-width // 16), -(-height // 16)
+    return mw * mh <= MAX_MACROBLOCKS and max(mw, mh) <= MAX_SIDE_MACROBLOCKS
+
+
+def reel_size(width: int, height: int) -> tuple[int, int]:
+    """The source display size when level 4.2 allows it. Otherwise the largest even size with the same aspect ratio,
+    the long side at most 1920 (4K becomes 1920x1080): never enlarged, never cropped."""
+    if _fits_level(width, height):
+        return width, height
+    scale = min(1, REEL_LONG_SIDE / max(width, height))
+    while True:
+        size = (max(2, 2 * round(width * scale / 2)), max(2, 2 * round(height * scale / 2)))
+        if _fits_level(*size):
+            return size
+        scale *= .995
 
 
 def _invalid(message):
@@ -141,53 +161,48 @@ async def render(source: Path, work: Path, info: dict, music: Path | None, param
     start = number(params.get("music_start_s", 0), -1)
     if not mi["audio"] or not 0 <= start < mi["duration"]:
         raise MediaError("invalid_music_start", "Thời điểm bắt đầu nằm ngoài bài nhạc.")
-    first, count = round(start*48000), round(duration*48000)
-    fade = min(1, duration/1.5)
+    # The 30 fps video holds whole frames; the music ends with the last one, never after it.
+    frames = max(1, round(duration * REEL_FPS))
+    length = frames / REEL_FPS
+    first, count = round(start*48000), frames * 48000 // REEL_FPS
+    fade = min(1, length/1.5)
     segment = (f"aresample=48000,aformat=channel_layouts=stereo,atrim=start_sample={first}:end_sample={first+count},"
-               f"asetpts=N/SR/TB,afade=t=in:d={.5*fade:.8f},afade=t=out:st={duration-fade:.8f}:d={fade:.8f}")
+               f"asetpts=N/SR/TB,afade=t=in:d={.5*fade:.8f},afade=t=out:st={length-fade:.8f}:d={fade:.8f}")
     normalizer, mode = await _loudness(music, segment, duration, threads, progress)
     target, thumb = work / "video.mp4", work / "video.webp"
-    copied = can_copy(info)
-    fps = ratio(info["fps"])
-    ref = ""
-    large_frame = info["width"] * info["height"] > 4_194_304
-    if large_frame:
-        threads = 1
-    dimensions = (info["width"], info["height"])
+    source_size = (info["width"], info["height"])
+    dimensions = reel_size(*source_size)
+    if dimensions == source_size and any(n % 2 for n in dimensions):
+        raise _invalid("Không thể mã hoá H.264 4:2:0 mà giữ nguyên kích thước lẻ của nguồn.")
+    if info["width"] * info["height"] > 4_194_304:
+        # Decoding a 4K source holds large frames in every decoder thread: 2 threads measured 0.86 GB peak, 4 threads 1 GB.
+        threads = min(threads, 2)
+    scale = ""
+    if dimensions != source_size:
+        # Autorotation runs before this filter, so the pixel aspect it sees is inverted for a quarter turn.
+        sar = ratio(info["video"].get("sample_aspect_ratio")) or 1
+        sar = 1 / sar if info["rotation"] % 180 else sar
+        scale = f"scale={dimensions[0]}:{dimensions[1]}:flags=lanczos,setsar={sar.numerator}/{sar.denominator},"
+    # One encode: constant 30 fps, the size above, HDR tone-mapped to BT.709 before the final 4:2:0 conversion.
+    ref = f"setpts=PTS-STARTPTS,fps={REEL_FPS},{scale}" + _color(info)
     resampler = await asyncio.to_thread(_resampler)
-    graph = f"[1:a:0]{segment},{normalizer},{resampler}[aout]"
-    if copied:
-        map_video = f"0:{info['video']['index']}"
-        codec = ["-c:v", "copy"]
-        if info["codec"] == "hevc":
-            codec += ["-tag:v", "hvc1"]
-    else:
-        if any(n % 2 for n in dimensions):
-            raise _invalid("Không thể mã hoá H.264 4:2:0 mà giữ nguyên kích thước lẻ của nguồn.")
-        ref = "setpts=PTS-STARTPTS," + _color(info)
-        graph += f";[0:{info['video']['index']}]{ref}[vout]"
-        map_video = "[vout]"
-        # Without B-frame reordering MP4 keeps both the original VFR timestamps and the final frame duration.
-        codec = ["-c:v", "libx264", "-preset", settings.video_preset, "-crf", str(settings.video_crf),
-                 "-maxrate", "20M", "-bufsize", "40M", "-profile:v", "high", "-pix_fmt", "yuv420p",
-                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-                 "-bf", "0", "-g", str(max(1,round(2*fps))), "-keyint_min", str(max(1,round(fps))), "-sc_threshold", "0",
-                 "-fps_mode", "passthrough", "-enc_time_base:v", "demux"]
-        if large_frame:
-            # A 4K reference frame occupies about 12 MiB before encoder scratch. Bound the queued frames.
-            codec += ["-x264-params", "rc-lookahead=6:sync-lookahead=0"]
+    graph = f"[1:a:0]{segment},{normalizer},{resampler}[aout];[0:{info['video']['index']}]{ref}[vout]"
+    codec = ["-c:v", "libx264", "-preset", settings.video_preset, "-crf", str(settings.video_crf),
+             "-profile:v", "high", "-level:v", "4.2", "-pix_fmt", "yuv420p", "-fps_mode", "cfr",
+             "-g", str(2 * REEL_FPS), "-keyint_min", str(2 * REEL_FPS), "-sc_threshold", "0", "-x264-params", "open-gop=0",
+             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
     origin = number(info["format"].get("start_time")) - number(info["video"].get("start_time"))
     _, log = await run(FFMPEG, ffargs(threads) + ["-itsoffset", str(origin)] + input_file(source, threads) + ["-stream_loop", "-1"] + input_file(music, threads) +
-                       ["-filter_complex", graph, "-map", map_video, "-map", "[aout]", *codec, "-threads:v", str(threads),
-                        "-c:a", "aac", "-threads:a", "1", "-b:a", settings.audio_bitrate, "-ac", "2", "-ar", "48000",
-                        "-t", str(duration), *MUX, "-metadata:s:v:0", "encoder=", *PROGRESS, str(target)], _part(progress, "encoding", 12, 63, duration))
+                       ["-filter_complex", graph, "-map", "[vout]", "-map", "[aout]", *codec, "-threads:v", str(threads),
+                        "-c:a", "aac", "-threads:a", "1", "-b:a", REEL_AUDIO_BITRATE, "-ac", "2", "-ar", "48000",
+                        "-frames:v", str(frames), "-t", str(length), *MUX, "-metadata:s:v:0", "encoder=", *PROGRESS, str(target)], _part(progress, "encoding", 12, 63, duration))
     if mode == "linear":
         quality.check(bool(re.search(r'"normalization_type"\s*:\s*"linear"', log)), "Không giữ được độ động khi chuẩn hoá nhạc.")
-    out, signals = await _verify(quality.verify_video(source, target, info, copied, dimensions, fps, ref,
+    out, signals = await _verify(quality.verify_video(source, target, info, dimensions, ref,
                                 settings.quality_min_ssim, threads, _part(progress, "checking", 63, 88, duration)))
     signals["normalization"] = mode
     # Seeking beyond the last timestamp of a one-frame clip yields no image.
-    last_frame = max(0, duration - 1 / float(fps))
+    last_frame = max(0, duration - 1 / REEL_FPS)
     await run(FFMPEG, ffargs(threads) + ["-ss", str(min(1, duration/2, last_frame))] + input_file(target, threads) +
               ["-map", "0:v:0", "-frames:v", "1", "-vf", "scale=480:480:force_original_aspect_ratio=decrease",
                "-threads", str(threads), str(thumb)])

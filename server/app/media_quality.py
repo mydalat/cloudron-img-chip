@@ -123,67 +123,62 @@ async def verify_audio(source: Path, output: Path, src: dict, copied: bool, thre
     return out, signals
 
 
-async def timestamps(path: Path, index: int) -> list[float]:
+async def frames(path: Path, index: int) -> tuple[list[float], list[bool]]:
+    """Presentation times from zero and keyframe flags, in display order."""
     # Packet PTS are display times; sorting accounts for B-frame decode order without a decode pass.
     raw, _ = await run(FFPROBE, ["-v", "error", *LOCAL, "-select_streams", str(index), "-show_packets",
                                  "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", str(path)])
-    pts = sorted(float(cols[0]) for line in raw.splitlines() if (cols := line.split(",")) and
-                 len(cols) >= 2 and cols[0] not in ("", "N/A") and "D" not in cols[1])
-    check(bool(pts), "Không đọc được thời điểm khung hình.")
-    return [t - pts[0] for t in pts]
+    packets = sorted((float(cols[0]), cols[1].startswith("K")) for line in raw.splitlines() if (cols := line.split(",")) and
+                     len(cols) >= 2 and cols[0] not in ("", "N/A") and "D" not in cols[1])
+    check(bool(packets), "Không đọc được thời điểm khung hình.")
+    return [t - packets[0][0] for t, _ in packets], [key for _, key in packets]
 
 
-async def verify_video(source: Path, output: Path, src: dict, copied: bool, dimensions: tuple[int, int],
-                       fps, ref_filters: str, threshold: float, threads: int, progress) -> tuple[dict, dict]:
+def cadence_checks(times: list[float], keys: list[bool], fps: int, time_base: float) -> None:
+    """The Reel frame check: every frame exactly 1/fps after the last (no gap over 50 ms), a keyframe every 2 s."""
+    step, slack = 1 / fps, max(time_base, .00001) + .000001
+    gaps = [right - left for left, right in zip(times, times[1:])]
+    check(all(abs(gap - step) <= slack for gap in gaps) and all(gap <= .05 for gap in gaps),
+          "Khung hình không cách đều 30 fps.")
+    check(all(key == (n % (2 * fps) == 0) for n, key in enumerate(keys)), "Khung khoá không đều 2 giây.")
+
+
+async def verify_video(source: Path, output: Path, src: dict, dimensions: tuple[int, int], ref_filters: str,
+                       threshold: float, threads: int, progress, fps: int = 30) -> tuple[dict, dict]:
     out = await probe(output, include_tags=True)
     v, a, d = out["video"], out["audio"], src["duration"]
     check(len(out["streams"]) == 2 and bool(v) and a.get("codec_name") == "aac" and
           a.get("sample_rate") == "48000" and a.get("channels") == 2, "Video phải có một luồng hình và một AAC stereo 48 kHz.")
     check((out["width"], out["height"]) == dimensions, "Kích thước hiển thị video không đúng.")
     source_sar = ratio(src["video"].get("sample_aspect_ratio")) or 1
-    expected_sar = 1/source_sar if not copied and src["rotation"] % 180 else source_sar
-    check((ratio(v.get("sample_aspect_ratio")) or 1) == expected_sar and (copied or out["rotation"] == 0),
+    expected_sar = 1/source_sar if src["rotation"] % 180 else source_sar
+    check((ratio(v.get("sample_aspect_ratio")) or 1) == expected_sar and out["rotation"] == 0,
           "Tỉ lệ điểm ảnh hoặc hướng hiển thị sai.")
-    tol = 1 / float(fps)
-    for value in (out["duration"], number(a.get("duration")), number(out["format"].get("duration"))):
+    tol = 1 / fps
+    audio_duration = number(a.get("duration"))
+    for value in (out["duration"], audio_duration, number(out["format"].get("duration"))):
         check(abs(value - d) <= .100001, "Thời lượng video lệch quá 0,1 giây.")
-    check(abs(number(a.get("duration")) - out["duration"]) <= max(tol, 1/48000) + .001, "Tiếng và hình lệch quá một khung.")
-    check(v["pix_fmt"] in ("yuv420p", "yuvj420p"), "Video phải có điểm ảnh 4:2:0 8-bit.")
-    check(v["codec_name"] == (src["codec"] if copied else "h264"), "Codec hình không đúng.")
-    if copied:
-        # avg_frame_rate is derived from container durations, which a remux may round differently; the cadence
-        # itself is compared packet by packet below.
-        check(out["rotation"] == src["rotation"], "Hướng quay của luồng hình chép đã thay đổi.")
-        for key in ("color_space", "color_transfer", "color_primaries", "color_range"):
-            check(v.get(key) == src["video"].get(key), "Nhãn màu luồng hình chép đã thay đổi.")
-        check(v["codec_name"] != "hevc" or v["codec_tag_string"] == "hvc1", "Luồng HEVC thiếu nhãn hvc1.")
-    else:
-        check(all(v.get(k) == "bt709" for k in ("color_space", "color_transfer", "color_primaries")) and
-              v.get("color_range") == "tv" and not out["hdr"], "Màu đầu ra chưa đạt SDR BT.709.")
-
-    src_times = await timestamps(source, src["video"]["index"])
-    out_times = await timestamps(output, v["index"])
-    delta = max(float(ratio(src["video"]["time_base"])), float(ratio(v["time_base"])), .00001)
-    check(len(src_times) == len(out_times) == int(v.get("nb_frames", 0)) and
-          all(abs(left-right) <= delta+.000001 for left,right in zip(src_times, out_times)),
-          "Nhịp hình hoặc số khung không còn giống nguồn.")
+    check(abs(audio_duration - out["duration"]) <= tol + .001, "Tiếng và hình lệch quá một khung.")
+    check(audio_duration <= out["duration"] + .001, "Tiếng dài hơn hình.")
+    check(v["pix_fmt"] == "yuv420p" and v["codec_name"] == "h264" and v.get("profile") == "High" and v.get("level") == 42,
+          "Video phải là H.264 High 4.2, 4:2:0 8-bit.")
+    check(all(v.get(k) == "bt709" for k in ("color_space", "color_transfer", "color_primaries")) and
+          v.get("color_range") == "tv" and not out["hdr"], "Màu đầu ra chưa đạt SDR BT.709.")
+    check(v.get("r_frame_rate") == f"{fps}/1" and v.get("avg_frame_rate") == f"{fps}/1", "Video chưa đạt 30 fps cố định.")
+    times, keys = await frames(output, v["index"])
+    check(len(times) == int(v.get("nb_frames", 0)), "Số khung không khớp chỉ mục MP4.")
+    cadence_checks(times, keys, fps, float(ratio(v["time_base"])))
     await asyncio.to_thread(container_checks, output, out)
-    signals = {"copied": copied, "hdr_converted": src["hdr"] and not copied, "c2pa": "absent",
-               "bitrate": int(v.get("bit_rate", 0)), "warnings": []}
-    if copied:
-        before = await payload_hash(source, src["video"]["index"], threads)
-        after = await payload_hash(output, v["index"], threads)
-        check(before == after, "MD5 luồng hình không trùng nguồn.")
-        signals["md5"] = after
-    else:
-        graph = f"[0:{src['video']['index']}]{ref_filters}[ref];[1:v]setpts=PTS-STARTPTS[enc];[ref][enc]ssim=shortest=1:repeatlast=0"
-        data, log = await run(FFMPEG, ffargs(threads) + input_file(source, threads) + input_file(output, threads) +
-                              ["-filter_complex", graph, "-an", "-progress", "pipe:1", "-f", "null", "-"],
-                              lambda seconds: progress(seconds * .5))
-        signals["ssim"] = metric(log, r"All:([\d.]+)", "Không đo được SSIM.")
-        frames = metric(data, r"frame=(\d+)", "Không đếm được số khung đã kiểm.")
-        check(frames == int(v.get("nb_frames", 0)), "SSIM chưa kiểm đủ số khung.")
-        check(signals["ssim"] >= threshold, "Độ giống hình nguồn (SSIM) thấp hơn ngưỡng.")
+    signals = {"reel": True, "hdr_converted": src["hdr"], "scaled": dimensions != (src["width"], src["height"]),
+               "c2pa": "absent", "bitrate": int(v.get("bit_rate", 0)), "warnings": []}
+    graph = f"[0:{src['video']['index']}]{ref_filters}[ref];[1:v]setpts=PTS-STARTPTS[enc];[ref][enc]ssim=shortest=1:repeatlast=0"
+    data, log = await run(FFMPEG, ffargs(threads) + input_file(source, threads) + input_file(output, threads) +
+                          ["-filter_complex", graph, "-an", "-progress", "pipe:1", "-f", "null", "-"],
+                          lambda seconds: progress(seconds * .5))
+    signals["ssim"] = metric(log, r"All:([\d.]+)", "Không đo được SSIM.")
+    counted = metric(data, r"frame=(\d+)", "Không đếm được số khung đã kiểm.")
+    check(counted == int(v.get("nb_frames", 0)), "SSIM chưa kiểm đủ số khung.")
+    check(signals["ssim"] >= threshold, "Độ giống hình nguồn (SSIM) thấp hơn ngưỡng.")
     window = min(.08, d / 2)
     black_filter = f"blackdetect=d={window:.7f}"
     detect = f"{black_filter},freezedetect=n=-60dB:d={window:.7f}"
@@ -191,7 +186,7 @@ async def verify_video(source: Path, output: Path, src: dict, copied: bool, dime
     _, log = await run(FFMPEG, ffargs(threads) + input_file(output, threads) +
                        ["-vf", vf, "-af", "volumedetect,ebur128=peak=true:framelog=verbose",
                         "-progress", "pipe:1", "-nostats", "-f", "null", "-"],
-                       lambda seconds: progress(seconds if copied else (d + seconds) / 2))
+                       lambda seconds: progress((d + seconds) / 2))
     signals.update(audio_metrics(log))
     true_peak = metric(log, r"Peak:\s+([-\d.]+) dBFS", "Không đo được true peak sau mã hoá.")
     signals["true_peak_db"] = true_peak
