@@ -94,6 +94,9 @@ NO_THUMB = DriveError(404, "gdrive_no_thumbnail", "Tệp không có ảnh thu nh
 NO_WRITE = DriveError(403, "gdrive_no_write", "Tài khoản app chỉ có quyền xem drive này; cần quyền Người đóng góp.")
 BAD_TARGET = DriveError(422, "gdrive_bad_target", "Chỉ đưa lên được thư mục trong Shared Drive đã chia sẻ cho app.")
 MISMATCH = DriveError(502, "gdrive_mismatch", "Bản trên Google Drive không khớp với bản trong kho, hãy thử lại.")
+TARGET_CHANGED = DriveError(409, "gdrive_target_changed",
+                            "Thư mục đích đã bị chuyển, xoá hoặc không còn trong Shared Drive đã chọn; hãy gửi lại và chọn thư mục.")
+NAME_PAGES_MAX = 500  # pages of names looked through in one folder before giving up (never a guess on a partial list)
 
 UPLOAD_PATH = "/upload/drive/v3/files"
 UPLOAD_CHUNK = 8 * 1024 * 1024  # a multiple of 256 KiB, as resumable uploads require (all but the last chunk)
@@ -160,11 +163,15 @@ def parse_link(url: Any) -> Link:
     return Link(kind, file_id, key, "https://drive.google.com" + path + (f"?resourcekey={key}" if key else ""))
 
 
+_ID_RUN = re.compile(r"[A-Za-z0-9_-]{10,}")
+
+
 def safe_url(url: str) -> str:
-    """A URL fit for a log line: scheme, host and path, never the query (keys, signatures) or fragment."""
+    """A URL fit for a log line: scheme, host and path, never the query (keys, signatures) or fragment, with anything
+    shaped like a Drive id in the path masked (file and folder ids stay out of the log)."""
     try:
         p = urlsplit(url)
-        return f"{p.scheme}://{p.hostname or ''}{p.path}"
+        return f"{p.scheme}://{p.hostname or ''}{_ID_RUN.sub('…', p.path)}"
     except ValueError:
         return "<url>"
 
@@ -602,13 +609,15 @@ class Drive:
         token = ""
         with _Deadline(deadline) as guard:
             for _ in range(20):
-                params = {"pageSize": "100", "fields": "nextPageToken,drives(id,name)"}
+                params = {"pageSize": "100", "fields": "nextPageToken,drives(id,name,capabilities/canAddChildren)"}
                 if token:
                     params["pageToken"] = token
                 page = self._json("/drive/v3/drives", params, {}, guard)
                 for d in page.get("drives") or []:
                     if isinstance(d, dict) and _ID.fullmatch(str(d.get("id") or "")):
-                        out.append({"id": str(d["id"]), "name": str(d.get("name") or "")})
+                        caps = d.get("capabilities") if isinstance(d.get("capabilities"), dict) else {}
+                        out.append({"id": str(d["id"]), "name": str(d.get("name") or ""),
+                                    "write": caps.get("canAddChildren") is True})
                 token = page.get("nextPageToken") or ""
                 if not token:
                     break
@@ -798,16 +807,29 @@ class Drive:
             response.close()
         return response, data if isinstance(data, dict) else {}
 
-    def write_target(self, folder_id: str, *, deadline: float | None = None) -> dict[str, str]:
+    def write_target(self, folder_id: str, *, drive_id: str | None = None, deadline: float | None = None) -> dict[str, str]:
         """A place the app may put files: the root of a Shared Drive the account is a member of, or a folder (not in the
-        trash) inside one. {"id", "drive", "name"}; anything else (My Drive, a file, another drive) is refused."""
-        drives = {d["id"]: d["name"] for d in self.drives(deadline=deadline)}
+        trash) inside one, where the account may add files (Contributor or above). {"id", "drive", "name"}; anything
+        else (My Drive, a file, another drive) is refused. drive_id: the drive it was chosen in (a job checking again
+        before it sends); a folder since moved elsewhere or trashed is TARGET_CHANGED."""
+        drives = {d["id"]: d for d in self.drives(deadline=deadline)}
+        changed = TARGET_CHANGED if drive_id is not None else BAD_TARGET
         if folder_id in drives:
-            return {"id": folder_id, "drive": folder_id, "name": drives[folder_id]}
+            if drive_id is not None and drive_id != folder_id:
+                raise TARGET_CHANGED.fresh()
+            if not drives[folder_id]["write"]:
+                raise NO_WRITE.fresh()
+            return {"id": folder_id, "drive": folder_id, "name": drives[folder_id]["name"]}
         with _Deadline(deadline) as guard:
-            meta = self._json(f"{API}/{quote(folder_id)}", {"fields": "id,name,mimeType,driveId,trashed"}, {}, guard)
+            meta = self._json(f"{API}/{quote(folder_id)}",
+                              {"fields": "id,name,mimeType,driveId,trashed,capabilities/canAddChildren"}, {}, guard)
         if meta.get("mimeType") != FOLDER_MIME or meta.get("trashed") or meta.get("driveId") not in drives:
-            raise BAD_TARGET.fresh()
+            raise changed.fresh()
+        if drive_id is not None and meta.get("driveId") != drive_id:
+            raise TARGET_CHANGED.fresh()
+        caps = meta.get("capabilities") if isinstance(meta.get("capabilities"), dict) else {}
+        if caps.get("canAddChildren") is not True:
+            raise NO_WRITE.fresh()
         return {"id": folder_id, "drive": str(meta["driveId"]), "name": str(meta.get("name") or "")}
 
     def _named(self, parent: str, drive_id: str, prefix: str, guard: _Deadline, folders: bool = False) -> list[dict]:
@@ -817,7 +839,7 @@ class Drive:
             where += f" and mimeType = '{FOLDER_MIME}'"
         out: list[dict] = []
         token = ""
-        for _ in range(20):
+        for _ in range(NAME_PAGES_MAX):
             params = {"corpora": "drive", "driveId": drive_id, "includeItemsFromAllDrives": "true", "q": where,
                       "orderBy": "folder,name", "pageSize": str(PAGE_SIZE),
                       "fields": "nextPageToken,files(id,name,mimeType,md5Checksum,size)"}
@@ -828,8 +850,9 @@ class Drive:
             out += [f for f in (files if isinstance(files, list) else []) if isinstance(f, dict)]
             token = page.get("nextPageToken") or ""
             if not token:
-                break
-        return out
+                return out
+        log.warning("gdrive: too many names to look through in one folder")
+        raise UNAVAILABLE.fresh()
 
     def ensure_folder(self, parent: str, drive_id: str, name: str, *, deadline: float | None = None) -> str:
         """The id of the folder called name (exactly) in parent; created when there is none. One at a time per parent,
@@ -845,55 +868,73 @@ class Drive:
         return str(data["id"])
 
     def put_file(self, parent: str, drive_id: str, name: str, size: int, mime: str, read: Callable[[int, int], bytes], *,
-                 saved: dict | None = None, remember: Callable[[dict], None] = lambda _: None,
-                 progress: Callable[[int], None] | None = None, stop: threading.Event | None = None,
-                 deadline: float | None = None) -> dict:
+                 key: str = "", reserved: Callable[[], set[str]] = set, saved: dict | None = None,
+                 remember: Callable[[dict], None] = lambda _: None, progress: Callable[[int], None] | None = None,
+                 stop: threading.Event | None = None, deadline: float | None = None) -> dict:
         """Put size bytes (read(start, end) gives bytes start..end inclusive) into parent as a new file called name.
-        The same name with the same MD5 already there: nothing is sent ({"exists": True}). The name taken by other
-        content: "name (1).ext", "(2)"…. saved: the session and name of an earlier attempt, resumed where Drive stopped;
-        remember(...) is told each new one. Returns {"id", "name", "exists"}."""
+        A file of that name (or a suffixed one) with the same MD5 already there: nothing is sent ({"exists": True}).
+        The name taken by other content, a folder, or another upload still under way (reserved(): the names other
+        unfinished uploads into parent hold): "name (1).ext", "(2)"…. saved: the session, name and parent of an earlier
+        attempt, resumed where Drive stopped unless a copy has landed since or the name is now taken; remember(...) is
+        told each new one. key: the stored file (one upload of it into a folder at a time). Returns {"id", "name",
+        "exists"}."""
         if size <= 0:
             raise DriveError(422, "invalid", "Tệp rỗng.")
         saved = dict(saved or {})
-        with _lock_for(("name", parent, name)), _Deadline(deadline) as guard:
+        if not saved.get("session") or saved.get("parent") != parent:
+            saved = {}
+        content: list[str] = []
+
+        def digest() -> str:
+            if not content:
+                content.append(_md5(read, size, stop))
+            return content[0]
+
+        with _lock_for(("send", parent, key or name)), _Deadline(deadline) as guard:
             if isinstance(stop, Stop):
                 stop.bind(guard)
             for _ in range(3):
-                session, final = saved.get("session"), saved.get("drive_name")
-                if not session or not final:
-                    final = self._free_name(parent, drive_id, name, lambda: _md5(read, size, stop), guard)
+                with _lock_for(("names", parent)):  # one naming decision at a time per folder, kept until written down
+                    final = self._free_name(parent, drive_id, name, digest, guard, reserved(), saved.get("drive_name"))
                     if final is None:
+                        if saved:
+                            remember({"session": None, "drive_name": None, "parent": None})
                         return {"id": "", "name": name, "exists": True}
-                    session = self._start_upload(parent, final, size, mime, guard)
-                    saved = {"session": session, "drive_name": final}
-                    remember(saved)
+                    if final != saved.get("drive_name"):
+                        saved = {"session": self._start_upload(parent, final, size, mime, guard), "drive_name": final,
+                                 "parent": parent}
+                        remember(saved)
                 try:
-                    meta = self._transfer(session, size, read, guard, stop, progress)
+                    meta = self._transfer(saved["session"], size, read, guard, stop, progress)
                 except _SessionGone:
                     saved = {}
-                    remember({"session": None, "drive_name": None})
+                    remember({"session": None, "drive_name": None, "parent": None})
                     continue
                 return {"id": str(meta.get("id") or ""), "name": str(meta.get("name") or final), "exists": False}
         raise UNAVAILABLE.fresh()
 
-    def _free_name(self, parent: str, drive_id: str, name: str, md5: Callable[[], str], guard: _Deadline) -> str | None:
+    def _free_name(self, parent: str, drive_id: str, name: str, md5: Callable[[], str], guard: _Deadline,
+                   reserved: set[str], current: str | None = None) -> str | None:
+        """The name to send under: None when a copy with the same content is there (any file called name or a
+        suffixed name), else current (the name an earlier attempt holds) if still free, else the first free one."""
         stem, dot, ext = name.rpartition(".")
         if not dot or not stem:
             stem, ext = name, ""
         suffix = f".{ext}" if ext else ""
         pattern = re.compile(re.escape(stem) + r"(?: \((\d+)\))?" + re.escape(suffix))
-        taken: dict[str, str] = {}
-        for entry in self._named(parent, drive_id, stem, guard):
-            entry_name = str(entry.get("name") or "")
-            if pattern.fullmatch(entry_name) and entry.get("mimeType") != FOLDER_MIME:
-                taken[entry_name] = str(entry.get("md5Checksum") or "")
-            elif entry.get("mimeType") == FOLDER_MIME and entry_name == name:
-                taken[entry_name] = ""  # a folder of that name: the file gets another name
-        if not taken:
-            return name
-        digest = md5()
-        if digest in taken.values():
+        occupied: set[str] = set()
+        sums: set[str] = set()
+        entries = [(str(e.get("name") or ""), e.get("mimeType") == FOLDER_MIME, str(e.get("md5Checksum") or ""))
+                   for e in self._named(parent, drive_id, stem, guard)]
+        for entry_name, is_folder, checksum in entries:
+            occupied.add(entry_name)  # files and folders alike: a name in use is never given again
+            if not is_folder and checksum and pattern.fullmatch(entry_name):
+                sums.add(checksum)
+        if sums and md5() in sums:
             return None
+        taken = occupied | reserved
+        if current and current not in taken:
+            return current
         n = 0
         while (candidate := name if n == 0 else f"{stem} ({n}){suffix}") in taken:
             n += 1
@@ -926,14 +967,33 @@ class Drive:
                 hashed = end
 
         failures = 0
-        offset, done = self._status(session, size, guard)
+
+        def pause() -> None:  # a failure, or Drive taking nothing: wait, unless the retries are used up
+            nonlocal failures
+            if failures >= len(UPLOAD_BACKOFF):
+                raise UNAVAILABLE.fresh()
+            wait = UPLOAD_BACKOFF[failures]
+            failures += 1
+            if (stop.wait(wait) if stop is not None else time.sleep(wait)) or guard.fired:
+                raise (TIMEOUT if guard.fired else UNAVAILABLE).fresh()
+
+        def where() -> tuple[int, dict | None]:
+            while True:
+                try:
+                    return self._status(session, size, guard)
+                except DriveError as exc:
+                    if exc.code != UNAVAILABLE.code:
+                        raise
+                pause()
+
+        offset, done = where()
         while done is None:
             if stop is not None and stop.is_set():
                 raise UNAVAILABLE.fresh()
             if progress:
                 progress(offset)
             end = min(size, offset + UPLOAD_CHUNK)
-            chunk = read(offset, end - 1)
+            chunk: bytes | None = read(offset, end - 1)
             if len(chunk) != end - offset:
                 raise UNAVAILABLE.fresh()
             try:
@@ -945,12 +1005,17 @@ class Drive:
                 response = None
             if response is not None and response.status in (200, 201, 308):
                 accepted, done = self._outcome(response, session, size)
-                if accepted > offset:
-                    catch_up(offset)
-                    digest.update(chunk[:accepted - offset])
+                if accepted > offset and hashed == offset:
+                    digest.update(memoryview(chunk)[:accepted - offset])  # no copy of the chunk
                     hashed = accepted
-                offset, failures = accepted, 0
+                chunk = None  # one chunk in memory at a time: dropped before anything else is read
+                if accepted > offset:
+                    failures = 0  # only progress earns the retries back
+                elif done is None:
+                    pause()
+                offset = accepted
                 continue
+            chunk = None
             if response is not None:
                 if response.status in (404, 410):
                     response.close()
@@ -958,17 +1023,8 @@ class Drive:
                 if response.status != 429 and response.status < 500:
                     raise self._error(response, session, writing=True)
                 response.close()
-            if failures >= len(UPLOAD_BACKOFF):
-                raise UNAVAILABLE.fresh()
-            wait = UPLOAD_BACKOFF[failures]
-            failures += 1
-            if (stop.wait(wait) if stop is not None else time.sleep(wait)) or guard.fired:
-                raise (TIMEOUT if guard.fired else UNAVAILABLE).fresh()
-            try:
-                offset, done = self._status(session, size, guard)
-            except DriveError as exc:
-                if exc.code != UNAVAILABLE.code:
-                    raise
+            pause()
+            offset, done = where()
         catch_up(size)
         if str(done.get("md5Checksum") or "") != digest.hexdigest() or str(done.get("size") or size) != str(size):
             log.warning("gdrive upload landed with another checksum")

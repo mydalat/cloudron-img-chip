@@ -3,10 +3,20 @@
 
 const KIND_LABEL = { image: 'Ảnh', video: 'Video', audio: 'Nhạc' };
 
-// How many files of each type are chosen; null when unknown (whole folders: the server sorts their files).
+// How many files of each type are chosen.
 export function exportKinds(items) {
   const kinds = { image: 0, video: 0, audio: 0 };
   for (const it of items || []) kinds[it.media === 'video' ? 'video' : it.media === 'audio' ? 'audio' : 'image']++;
+  return kinds;
+}
+
+// The same for whole app folders, from the counts the server lists with each folder; null when one lacks them.
+export function folderKinds(folders) {
+  const kinds = { image: 0, video: 0, audio: 0 };
+  for (const f of folders || []) {
+    if (!f.kinds) return null;
+    for (const k of Object.keys(kinds)) kinds[k] += f.kinds[k] || 0;
+  }
   return kinds;
 }
 

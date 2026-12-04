@@ -170,7 +170,8 @@ class Database:
     def list_folders(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                """SELECT f.*, COUNT(i.id) AS item_count, MAX(i.created_at) AS latest_at
+                """SELECT f.*, COUNT(i.id) AS item_count, MAX(i.created_at) AS latest_at,
+                          SUM(i.media = 'video') AS video_count, SUM(i.media = 'audio') AS audio_count
                    FROM folders f LEFT JOIN items i ON i.folder_id = f.id
                    GROUP BY f.id ORDER BY f.created_at DESC, f.rowid DESC"""
             ).fetchall()
@@ -179,7 +180,8 @@ class Database:
     def get_folder(self, folder_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute(
-                """SELECT f.*, COUNT(i.id) AS item_count, MAX(i.created_at) AS latest_at
+                """SELECT f.*, COUNT(i.id) AS item_count, MAX(i.created_at) AS latest_at,
+                          SUM(i.media = 'video') AS video_count, SUM(i.media = 'audio') AS audio_count
                    FROM folders f LEFT JOIN items i ON i.folder_id = f.id WHERE f.id = ? GROUP BY f.id""",
                 (folder_id,),
             ).fetchone()
@@ -369,6 +371,17 @@ class Database:
         cols = ", ".join(f"{k} = :{k}" for k in fields)
         with self.tx() as conn:
             conn.execute(f"UPDATE jobs SET revision=revision+1, {cols} WHERE id = :id", {**fields, "id": job_id})
+
+    def drive_names(self, parent: str, other_than: str) -> set[str]:
+        """The Drive names unfinished uploads into parent hold (other than job other_than's): not given out again."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT json_extract(params, '$.drive_name') FROM jobs
+                   WHERE kind = 'drive_up' AND status != 'done' AND id != ?
+                     AND json_extract(params, '$.parent') = ? AND json_extract(params, '$.drive_name') IS NOT NULL""",
+                (other_than, parent),
+            ).fetchall()
+        return {str(r[0]) for r in rows}
 
     def delete_job(self, job_id: str) -> None:
         with self.tx() as conn:

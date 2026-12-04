@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exportBody, exportKinds, exportPlan, existsText } from './drive-export.js';
+import { exportBody, exportKinds, exportPlan, existsText, folderKinds } from './drive-export.js';
 import { listPath } from './shared-drive.js';
 
 const both = { image: { name: 'Ảnh đã xử lý' }, video: { name: 'Video đã xử lý' } };
@@ -60,4 +60,16 @@ test('folders only listing and the already-there notice', () => {
   assert.equal(listPath({ drive: 'd1', folder: 'x1', foldersOnly: true }), 'drive/list?drive=d1&folder=x1&folders_only=1');
   assert.equal(existsText(['a.png']), '«a.png» đã có trên Drive, không gửi lại');
   assert.equal(existsText(['a', 'b']), '2 tệp đã có trên Drive, không gửi lại');
+});
+
+test('whole folders: their files are counted by type, so a type without a usable default blocks the button', () => {
+  const kinds = folderKinds([{ kinds: { image: 2, video: 1, audio: 0 } }, { kinds: { image: 0, video: 0, audio: 1 } }]);
+  assert.deepEqual(kinds, { image: 2, video: 1, audio: 1 });
+  const plan = exportPlan({ count: 4, kinds, place: null, defaults: { image: { name: 'Ảnh' }, video: { error: 'Thư mục mặc định không dùng được: x' } } });
+  assert.equal(plan.ready, false);
+  assert.match(plan.note, /video, nhạc/);
+  const images = exportPlan({ count: 2, kinds: folderKinds([{ kinds: { image: 2, video: 0, audio: 0 } }]), place: null,
+    defaults: { image: { name: 'Ảnh' }, video: { error: 'x' } } });
+  assert.equal(images.ready, true);
+  assert.equal(folderKinds([{ item_count: 3 }]), null); // an older server: types unknown, the server decides
 });

@@ -23,7 +23,7 @@ function Thumb({ item }) {
 
 // Browse the Shared Drives shared with the app's service account: drives, then folders (breadcrumb, back), a name
 // search across the drive, and ticks that survive moving between folders. The server downloads what is chosen.
-// destination: choosing where files go up instead ({ count, kinds, defaults, max, onSend(place) }): folders only, no
+// destination: choosing where files go up instead ({ count, kinds, folders, defaults, max, onSend(place) }): folders only, no
 // ticks; the folder open is the destination, the list of drives stands for the default folders.
 export function SharedDrivePicker({ folderId, onChoose, onCancel, destination }) {
   const [drives, setDrives] = useState(null);
@@ -232,10 +232,11 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel, destination })
       </div>
       {pickFolder ? <div className="drive-count-row">
         <div className="drive-count" aria-live="polite">
-          {plan.lines.map(l => <p key={l.text} className={l.error ? 'music-error' : 'tmeta'}>{l.text}</p>)}
-          {!plan.lines.length && place && <p className="tmeta">{destination.kinds ? 'Tệp sẽ vào thư mục đang mở.'
-            : 'Tệp sẽ vào thư mục đang mở, trong một thư mục con cùng tên với mỗi thư mục của app.'}</p>}
-          {plan.note && <p className="music-error">{plan.note}</p>}
+          {/* A refused send says it below on its own: the same reason is not shown twice. */}
+          {plan.lines.filter(l => !(error && l.error)).map(l => <p key={l.text} className={l.error ? 'music-error' : 'tmeta'}>{l.text}</p>)}
+          {!plan.lines.length && place && <p className="tmeta">{destination.folders
+            ? 'Tệp sẽ vào thư mục đang mở, trong một thư mục con cùng tên với mỗi thư mục của app.' : 'Tệp sẽ vào thư mục đang mở.'}</p>}
+          {plan.note && !error && <p className="music-error">{plan.note}</p>}
         </div>
         {place && (destination.defaults?.image?.name || destination.defaults?.video?.name)
           && <button type="button" className="btn press drive-clear" onClick={() => go(null)}>Dùng thư mục mặc định</button>}

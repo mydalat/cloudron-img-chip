@@ -5,7 +5,7 @@ import { mediaAccept, mediaInfo, progressPercent, splitMediaBatch } from './medi
 import { MusicForm } from './music-form.jsx';
 import { DriveForm } from './drive-form.jsx';
 import { DriveExportForm } from './drive-export-form.jsx';
-import { exportBody, exportKinds } from './drive-export.js';
+import { exportBody, exportKinds, folderKinds } from './drive-export.js';
 import { Segmented } from './segmented.jsx';
 import { MediaPlayer } from './media-player.jsx';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
@@ -427,7 +427,7 @@ export default function App() {
   const canExport = Boolean(status?.gdrive_sa_enabled && status?.s3_configured);
   const exportFiles = canExport ? items => setDriveExport({ items: items.map(it => it.id), count: items.length, kinds: exportKinds(items) }) : null;
   const exportFolders = canExport ? chosen => setDriveExport({ folderIds: chosen.map(f => f.id),
-    count: chosen.reduce((n, f) => n + (f.item_count || 0), 0), kinds: null }) : null;
+    count: chosen.reduce((n, f) => n + (f.item_count || 0), 0), kinds: folderKinds(chosen) }) : null;
 
   const retry = (job, files) => {
     if (job.kind === 'drive_up') {
@@ -487,7 +487,7 @@ export default function App() {
         <DriveForm linkEnabled={!!status?.gdrive_enabled} sharedEnabled={!!status?.gdrive_sa_enabled} folderId={driveFolder} folderName={folders.find(f => f.id === driveFolder)?.name || ''} onChoose={chooseDrive} onCancel={() => setDriveFolder(null)} />
       </Overlay>)}
       {driveExport && !dialog && toBody(<Overlay key="drive-export" className="music-overlay" label="Đưa lên Google Drive" onCancel={() => setDriveExport(null)}>
-        <DriveExportForm count={driveExport.count} kinds={driveExport.kinds} max={status?.gdrive_max_files || Infinity}
+        <DriveExportForm count={driveExport.count} kinds={driveExport.kinds} folders={Boolean(driveExport.folderIds?.length)} max={status?.gdrive_max_files || Infinity}
           hasDefaults={Boolean(status?.gdrive_upload_default_image || status?.gdrive_upload_default_video)}
           onSend={sendToDrive} onCancel={() => setDriveExport(null)} />
       </Overlay>)}

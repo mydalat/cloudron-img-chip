@@ -2,19 +2,20 @@
 
 import hashlib
 import json
+import logging
 import threading
 import time
+import tracemalloc
 
 import boto3
 import pytest
 from moto import mock_aws
 
 from app import gdrive
-from app.db import Database
 from app.db import Database, new_id
 from tests.s3 import BUCKET, make_bucket
 from tests.test_api import ORIGIN, folder
-from tests.test_gdrive import wait_jobs
+from tests.test_gdrive import Resp, wait_jobs
 from tests.test_gdrive_shared import DRIVE_A, DRIVE_B, account, make_client, shared  # noqa: F401 - fixtures
 
 IMAGES, VIDEOS = "fold-imgdefault1", "fold-viddefault1"
@@ -131,11 +132,18 @@ def test_same_name_same_content_is_left_alone_other_content_gets_a_suffix(env, s
 
 
 def test_viewer_role_is_named_and_retry_works_once_allowed(env, shared):
-    shared.readonly.add(DRIVE_A)
+    shared.add("fold-viewonly001", "Chỉ xem", gdrive.FOLDER_MIME, drive=DRIVE_B)
+    shared.readonly.add(DRIVE_B)
     f = folder(env)
     item = add_item(env, f["id"], "a.png", b"a" * 10)
-    r = export(env, items=[item["id"]])
-    job, = wait_jobs(env, [r.json()["jobs"][0]["id"]])
+    for target in ("fold-viewonly001", DRIVE_B):  # refused when chosen, folder or drive root alike
+        r = export(env, target_id=target, items=[item["id"]])
+        assert (r.status_code, r.json()["error"]) == (403, "gdrive_no_write")
+    shared.chunk_faults = [500] * 4
+    job, = wait_jobs(env, [export(env, items=[item["id"]]).json()["jobs"][0]["id"]])
+    shared.readonly.add(DRIVE_A)  # the role was lowered before the retry
+    assert env.post(f"/api/jobs/{job['id']}/retry", headers=ORIGIN, json={}).status_code == 202
+    job, = wait_jobs(env, [job["id"]])
     assert (job["status"], job["error_code"]) == ("error", "gdrive_no_write")
     assert "Người đóng góp" in job["error"]
     shared.readonly.clear()
@@ -193,8 +201,9 @@ def test_an_expired_session_starts_over(env, shared):
     stale = f"https://{gdrive.API_HOST}{gdrive.UPLOAD_PATH}?uploadType=resumable&upload_id=gone"
     r = export(env, items=[item["id"]])
     job, = wait_jobs(env, [r.json()["jobs"][0]["id"]])
-    db.update_job(job["id"], status="error", params=json.dumps({"item_id": item["id"], "parent": IMAGES, "drive": DRIVE_A,
-                                                                 "session": stale, "drive_name": "x.png"}))
+    db.update_job(job["id"], status="error", params=json.dumps({"item_id": item["id"], "target": IMAGES, "drive": DRIVE_A,
+                                                                 "folder_name": None, "session": stale,
+                                                                 "drive_name": "x.png", "parent": IMAGES}))
     shared.files = {k: v for k, v in shared.files.items() if v["name"] != "a.png"}
     assert env.post(f"/api/jobs/{job['id']}/retry", headers=ORIGIN, json={}).status_code == 202
     job, = wait_jobs(env, [job["id"]])
@@ -243,6 +252,15 @@ def test_without_defaults_a_folder_must_be_chosen(tmp_path, shared, account):
             assert (r.status_code, r.json()["error"]) == (422, "gdrive_no_default")
 
 
+def test_folders_list_their_files_by_type(env, shared):
+    f = folder(env, "Đếm loại")
+    add_item(env, f["id"], "a.png", b"a")
+    add_item(env, f["id"], "b.mp4", b"b", media="video")
+    add_item(env, f["id"], "c.m4a", b"c", media="audio")
+    listed = {x["id"]: x for x in env.get("/api/folders").json()["folders"]}
+    assert listed[f["id"]]["kinds"] == {"image": 1, "video": 1, "audio": 1}
+
+
 def test_folders_only_listing(env, shared):
     shared.add("fold-sub0000001", "Con", gdrive.FOLDER_MIME, parent=IMAGES)
     shared.add("file-inside0001", "a.png", "image/png", b"x", parent=IMAGES)
@@ -261,3 +279,182 @@ def test_two_exports_at_once_make_one_subfolder_and_distinct_names(env, shared):
     assert len(subs) == 1
     names = landed(shared, subs[0]["id"])
     assert set(names.values()) == {b"one", b"two"} and "a.png" in names
+
+
+def test_retry_after_the_target_moved_to_another_drive_is_refused(env, shared):
+    shared.add("fold-moving00001", "Đích", gdrive.FOLDER_MIME)
+    shared.chunk_faults = [500] * 4
+    f = folder(env)
+    item = add_item(env, f["id"], "a.png", b"a" * 10)
+    job, = wait_jobs(env, [export(env, target_id="fold-moving00001", items=[item["id"]]).json()["jobs"][0]["id"]])
+    assert job["status"] == "error"
+    shared.files["fold-moving00001"].update(drive=DRIVE_B, parent=DRIVE_B)  # moved to another Shared Drive meanwhile
+    assert env.post(f"/api/jobs/{job['id']}/retry", headers=ORIGIN, json={}).status_code == 202
+    job, = wait_jobs(env, [job["id"]])
+    assert (job["status"], job["error_code"]) == ("error", "gdrive_target_changed")
+    assert landed(shared, "fold-moving00001") == {} and not [x for x in shared.files.values() if x["drive"] == DRIVE_B
+                                                            and x["mimeType"] != gdrive.FOLDER_MIME]
+
+
+def test_a_file_sent_again_while_an_earlier_attempt_waits_lands_once(env, shared):
+    f = folder(env)
+    item = add_item(env, f["id"], "a.png", b"a" * 10)
+    shared.chunk_faults = [500] * 4
+    first, = wait_jobs(env, [export(env, items=[item["id"]]).json()["jobs"][0]["id"]])
+    assert first["status"] == "error"  # its upload session is still open on Drive
+    second, = wait_jobs(env, [export(env, items=[item["id"]]).json()["jobs"][0]["id"]])
+    assert second["status"] == "done"
+    assert env.post(f"/api/jobs/{first['id']}/retry", headers=ORIGIN, json={}).status_code == 202
+    first, = wait_jobs(env, [first["id"]])
+    assert (first["status"], first["stage"]) == ("done", "drive_exists")
+    assert list(landed(shared, IMAGES).values()) == [b"a" * 10]
+
+
+def test_two_files_at_once_never_take_the_same_final_name(env, shared):
+    shared.add("file-existing01", "a.png", "image/png", b"x", parent=IMAGES)
+    f = folder(env)
+    y = add_item(env, f["id"], "a.png", b"y" * 10)
+    z = add_item(env, f["id"], "a (1).png", b"z" * 10)
+    shared.chunk_faults = ["hold"]  # the first upload waits until both names are chosen
+    r = export(env, items=[y["id"], z["id"]])
+    end = time.monotonic() + 5
+    while len(shared.sessions) < 2 and time.monotonic() < end:
+        time.sleep(0.02)
+    shared.release.set()
+    wait_jobs(env, [j["id"] for j in r.json()["jobs"]])
+    names = landed(shared, IMAGES)
+    assert len(names) == 3 and sorted(names.values()) == [b"x", b"y" * 10, b"z" * 10]
+
+
+def test_any_copy_with_the_same_content_counts_even_past_many_pages(env, shared):
+    shared.add("file-same000001", "a.png", "image/png", b"same", parent=IMAGES)
+    shared.add("file-other00001", "a.png", "image/png", b"other", parent=IMAGES)  # same name, listed after
+    shared.page_size = 1
+    for n in range(1, 22):
+        shared.add(f"file-b{n:09d}", f"b ({n}).png", "image/png", b"same b" if n == 9 else f"b{n}".encode(), parent=IMAGES)
+    shared.add("file-bplain0001", "b.png", "image/png", b"plain", parent=IMAGES)
+    f = folder(env)
+    a = add_item(env, f["id"], "a.png", b"same")
+    b = add_item(env, f["id"], "b.png", b"same b")  # "b (9).png" sorts after twenty other pages
+    jobs = wait_jobs(env, [j["id"] for j in export(env, items=[a["id"], b["id"]]).json()["jobs"]])
+    assert [j["stage"] for j in jobs] == ["drive_exists", "drive_exists"] and not shared.sessions
+
+
+def test_a_folder_holding_a_suffixed_name_is_skipped(env, shared):
+    shared.add("file-c00000001", "c.png", "image/png", b"old", parent=IMAGES)
+    shared.add("fold-c00000001", "c (1).png", gdrive.FOLDER_MIME, parent=IMAGES)
+    f = folder(env)
+    c = add_item(env, f["id"], "c.png", b"new")
+    wait_jobs(env, [export(env, items=[c["id"]]).json()["jobs"][0]["id"]])
+    assert landed(shared, IMAGES) == {"c.png": b"old", "c (2).png": b"new"}
+
+
+def test_folder_ids_stay_out_of_the_app_log(tmp_path, shared, account, caplog):
+    shared.add(IMAGES, "Ảnh mặc định", gdrive.FOLDER_MIME)
+    with mock_aws():
+        make_bucket()
+        with make_client(tmp_path, shared, gdrive_sa_json_b64=account[2], gdrive_upload_image_folder_id=IMAGES,
+                         gdrive_upload_video_folder_id="fold-missingvid01") as c:
+            caplog.set_level(logging.INFO)
+            assert "error" in c.get("/api/drive/export-defaults").json()["video"]
+            f = folder(c)
+            item = add_item(c, f["id"], "a.png", b"a")
+            r = export(c, target_id="fold-notthere001", items=[item["id"]])
+            assert r.status_code >= 400
+    app_lines = [r.getMessage() for r in caplog.records if r.name.startswith("img")]
+    assert app_lines and not [line for line in app_lines if "fold-" in line or IMAGES in line]
+
+
+def test_a_view_only_default_is_reported_and_blocks_nothing_else(env, shared):
+    shared.readonly.add(DRIVE_B)
+    defaults = env.get("/api/drive/export-defaults").json()
+    assert defaults["image"] == {"name": "Ảnh mặc định"} and "Người đóng góp" in defaults["video"]["error"]
+    f = folder(env, "Đợt hỗn hợp")
+    add_item(env, f["id"], "a.png", b"a")
+    add_item(env, f["id"], "b.mp4", b"b", media="video")
+    r = export(env, folder_ids=[f["id"]])
+    assert (r.status_code, r.json()["error"]) == (422, "gdrive_default_broken")
+    assert not [x for x in shared.files.values() if x["name"] == "Đợt hỗn hợp"]  # no empty subfolder left behind
+
+
+def test_subfolders_are_made_by_the_jobs_and_found_again_on_retry(env, shared):
+    f = folder(env, "Đợt mới")
+    item = add_item(env, f["id"], "a.png", b"a" * 10)
+    shared.chunk_faults = [500] * 4
+    r = export(env, folder_ids=[f["id"]])
+    job, = wait_jobs(env, [r.json()["jobs"][0]["id"]])
+    assert job["status"] == "error"
+    assert env.post(f"/api/jobs/{job['id']}/retry", headers=ORIGIN, json={}).status_code == 202
+    job, = wait_jobs(env, [job["id"]])
+    subs = [x for x in shared.files.values() if x["name"] == "Đợt mới"]
+    assert job["status"] == "done" and len(subs) == 1 and landed(shared, subs[0]["id"]) == {"a.png": item["data"]}
+
+
+def test_a_session_that_makes_no_progress_uses_up_the_retries(env, shared):
+    shared.chunk_faults = ["stall"] * 6
+    f = folder(env)
+    item = add_item(env, f["id"], "a.png", b"a" * 10)
+    job, = wait_jobs(env, [export(env, items=[item["id"]]).json()["jobs"][0]["id"]])
+    assert (job["status"], job["error_code"]) == ("error", "gdrive_unavailable") and shared.puts == 4
+
+
+def test_a_passing_error_on_the_first_status_query_is_retried(env, shared):
+    shared.status_faults = [503]
+    f = folder(env)
+    item = add_item(env, f["id"], "a.png", b"a" * 10)
+    job, = wait_jobs(env, [export(env, items=[item["id"]]).json()["jobs"][0]["id"]])
+    assert job["status"] == "done", job["error"]
+
+
+def test_one_chunk_in_memory_at_a_time_even_when_resuming():
+    size, chunk = 24 * 1024 * 1024, gdrive.UPLOAD_CHUNK
+    for held_at_start in (0, chunk):
+        held = [held_at_start]
+        final_md5 = hashlib.md5(bytes(size)).hexdigest()
+
+        def transport(url, headers, watch=None, body=None, method=None):
+            span = headers["Content-Range"]
+            if span != f"bytes */{size}":
+                start, end = (int(x) for x in span[6:].split("/")[0].split("-"))
+                assert start == held[0] and len(body) == end - start + 1
+                held[0] = end + 1
+            if held[0] == size:
+                return Resp(200, json.dumps({"id": "x" * 12, "size": str(size), "md5Checksum": final_md5}).encode())
+            return Resp(308, b"", {"Range": f"bytes=0-{held[0] - 1}"} if held[0] else {})
+
+        client = gdrive.Drive("fake-api-key-0123456789", transport)
+        session = f"https://{gdrive.API_HOST}{gdrive.UPLOAD_PATH}?uploadType=resumable&upload_id=s"
+        tracemalloc.start()
+        try:
+            with gdrive._Deadline(None) as guard:
+                client._transfer(session, size, lambda a, b: bytes(b - a + 1), guard, None, None)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < chunk * 1.25, (held_at_start, peak)
+
+
+def test_two_threads_making_the_same_folder_get_one(shared, account):
+    shared.add(IMAGES, "Ảnh mặc định", gdrive.FOLDER_MIME)
+    gate = threading.Barrier(2)
+
+    def slow(url, headers, watch=None, body=None, method=None):
+        answer = shared(url, headers, watch, body, method)
+        if body is None and method is None and "/files" in url:
+            time.sleep(0.2)  # the answer is read now and arrives late: both look before either makes it
+        return answer
+
+    client = gdrive.Drive(gdrive.ServiceAccount.from_b64(account[2]), slow)
+    client.drives()  # a token first: both threads then reach the listing together
+    got = []
+
+    def make():
+        gate.wait()
+        got.append(client.ensure_folder(IMAGES, DRIVE_A, "Cùng tên"))
+
+    threads = [threading.Thread(target=make) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert len(got) == 2 and got[0] == got[1] and shared.created == 1

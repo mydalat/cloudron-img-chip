@@ -7,7 +7,10 @@ from typing import Any
 
 
 def folder_view(f: dict[str, Any]) -> dict[str, Any]:
-    return {k: f[k] for k in ("id", "name", "face", "created_at", "item_count", "latest_at")}
+    out = {k: f[k] for k in ("id", "name", "face", "created_at", "item_count", "latest_at")}
+    video, audio = f.get("video_count") or 0, f.get("audio_count") or 0
+    out["kinds"] = {"image": (f["item_count"] or 0) - video - audio, "video": video, "audio": audio}  # «Lên Drive» per type
+    return out
 
 
 def item_view(i: dict[str, Any]) -> dict[str, Any]:

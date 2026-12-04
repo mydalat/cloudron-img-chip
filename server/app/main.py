@@ -877,20 +877,16 @@ def create_app(
                     raise ApiError(422, "gdrive_default_broken", found["error"] + f" (thư mục cho {label[kind]}). Hãy chọn thư mục.")
             targets = {k: defaults[k] for k in kinds}
         jobs: list[dict] = []
-        subfolders: dict[tuple[str, str], str] = {}
         for folder, rows in groups:
+            # A whole app folder goes into a folder of the same name inside the destination, made (or found) by the
+            # jobs themselves: a refused request leaves nothing behind on Drive, and a retry finds it again.
+            sub = (clean_name(folder["name"]) or "img.chip") if folder is not None else None
             for item in rows:
                 target = targets[export_kind(item)]
-                parent = target["id"]
-                if folder is not None:  # a whole app folder: a folder of the same name inside the destination
-                    key = (target["id"], folder["id"])
-                    if key not in subfolders:
-                        subfolders[key] = await drive_call(client.ensure_folder, target["id"], target["drive"],
-                                                           clean_name(folder["name"]) or "img.chip", deadline=deadline)
-                    parent = subfolders[key]
                 job = inputs.job_record(item["folder_id"], item["name"], item["size"])
                 job.update(kind="drive_up", weight=0, ext=item["s3_key"].rpartition(".")[2],
-                           params={"item_id": item["id"], "parent": parent, "drive": target["drive"]})
+                           params={"item_id": item["id"], "target": target["id"], "drive": target["drive"],
+                                   "folder_name": sub})
                 jobs.append(job)
         try:
             await run_in_threadpool(db.register_batch, jobs)
@@ -932,12 +928,20 @@ def create_app(
         stop = gdrive.Stop()
 
         def run() -> dict:
+            deadline = time.monotonic() + EXPORT_TIMEOUT_S
+            # Checked again on every attempt: the folder may have moved to another drive, gone to the trash, or the
+            # account's role changed since it was chosen.
+            client.write_target(params["target"], drive_id=params["drive"], deadline=deadline)
+            parent = params["target"]
+            if params.get("folder_name"):
+                parent = client.ensure_folder(parent, params["drive"], params["folder_name"], deadline=deadline)
             size = st.size(item["s3_key"])
             sent[1:] = [size]
-            return client.put_file(params["parent"], params["drive"], item["name"], size, mime, read,
-                                   saved={k: params.get(k) for k in ("session", "drive_name")}, remember=remember,
-                                   progress=lambda n: sent.__setitem__(0, n), stop=stop,
-                                   deadline=time.monotonic() + EXPORT_TIMEOUT_S)
+            return client.put_file(parent, params["drive"], item["name"], size, mime, read, key=item["id"],
+                                   reserved=lambda: db.drive_names(parent, job["id"]),
+                                   saved={k: params.get(k) for k in ("session", "drive_name", "parent")},
+                                   remember=remember, progress=lambda n: sent.__setitem__(0, n), stop=stop,
+                                   deadline=deadline)
 
         task = asyncio.create_task(asyncio.to_thread(run))
         try:
@@ -948,8 +952,8 @@ def create_app(
             try:
                 return task.result()
             except gdrive.DriveError as exc:
-                if exc.code == gdrive.MISMATCH.code:  # that session is spent: a retry starts a new one
-                    remember({"session": None, "drive_name": None})
+                if exc.code in (gdrive.MISMATCH.code, gdrive.TARGET_CHANGED.code):  # that session is spent
+                    remember({"session": None, "drive_name": None, "parent": None})
                 raise ApiError(exc.status, exc.code, exc.message) from None
         except asyncio.CancelledError:
             stop.set()

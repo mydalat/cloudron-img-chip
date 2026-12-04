@@ -42,7 +42,9 @@ class FakeSharedDrive(FakeDrive):
         # Writing: drives where the account is only a viewer, upload sessions by id, and what the next chunks meet:
         # a status code (nothing stored), "drop" (stored, then the connection breaks) or "hold" (waits for release
         # or the caller's abort).
+        # "stall" answers 308 without keeping the bytes; status_faults: what the next "where do we stand" queries meet.
         self.readonly, self.sessions, self.chunk_faults, self.puts, self.created = set(), {}, [], 0, 0
+        self.status_faults = []
         self.release = threading.Event()
 
     def add_drive(self, drive_id, name):
@@ -90,6 +92,8 @@ class FakeSharedDrive(FakeDrive):
                 return error(404, "notFound")
             data, size = session["data"], session["size"]
             span = headers["Content-Range"]
+            if span == f"bytes */{size}" and self.status_faults:
+                return error(self.status_faults.pop(0), "backendError")
             if span != f"bytes */{size}":
                 self.puts += 1
                 start, end = (int(x) for x in re.fullmatch(r"bytes (\d+)-(\d+)/\d+", span).groups())
@@ -104,6 +108,8 @@ class FakeSharedDrive(FakeDrive):
                         raise OSError("connection shut down")
                 elif isinstance(fault, int):
                     return error(fault, "backendError")
+                elif fault == "stall":
+                    return Resp(308, b"", {"Range": f"bytes=0-{len(data) - 1}"} if data else {})
                 if start == len(data):
                     data.extend(body)
                 if fault == "drop":
@@ -157,7 +163,9 @@ class FakeSharedDrive(FakeDrive):
         if p.path == "/drive/v3/drives":
             ids = sorted(self.drives)
             start = int(q.get("pageToken") or 0)
-            out = {"drives": [{"id": i, "name": self.drives[i]} for i in ids[start:start + 1]]}
+            out = {"drives": [{"id": i, "name": self.drives[i],
+                               **({"capabilities": {"canAddChildren": i not in self.readonly}}
+                                  if "capabilities" in q.get("fields", "") else {})} for i in ids[start:start + 1]]}
             if start + 1 < len(ids):
                 out["nextPageToken"] = str(start + 1)
             return Resp(200, json.dumps(out).encode())
@@ -182,8 +190,10 @@ class FakeSharedDrive(FakeDrive):
         f = self.files.get(p.path.rsplit("/", 1)[-1])
         if f is None or f.get("unshared"):
             return error(404, "notFound")
-        if q.get("fields", "").endswith("trashed"):
-            return Resp(200, json.dumps({**self.entry(f), "trashed": bool(f.get("trashed")),
+        if "trashed" in q.get("fields", ""):
+            extra = {"capabilities": {"canAddChildren": f["mimeType"] == gdrive.FOLDER_MIME
+                                      and f["drive"] not in self.readonly}} if "capabilities" in q["fields"] else {}
+            return Resp(200, json.dumps({**self.entry(f), "trashed": bool(f.get("trashed")), **extra,
                                          **({"driveId": None} if f.get("my_drive") else {})}).encode())
         if q.get("alt") == "media":
             if f.get("hold"):
