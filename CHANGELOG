@@ -1,3 +1,8 @@
+[0.4.1]
+* Gỡ watermark AI tốt hơn: nâng thư viện xử lý lên remove-ai-watermarks 0.83.2. App nhận và gỡ thêm dấu hiện trên ảnh của MindVideo, Higgsfield, CapCut, 剪映AI và nhãn Samsung Galaxy AI bằng tiếng Anh, Tây Ban Nha, Pháp. Vùng che quanh chữ của dấu rộng hơn một chút nên ảnh sau khi gỡ không còn vết viền mờ của dấu. Ảnh không có dấu vẫn giữ nguyên từng điểm ảnh, tốc độ và bộ nhớ gần như không đổi.
+* Nhạc từ link Facebook/TikTok: khi không lấy được, app nói rõ lý do thay vì câu chung chung — nền tảng bắt đăng nhập khi tải từ máy chủ, video đã bị xoá hoặc để riêng tư, hoặc đang tạm chặn tải — kèm gợi ý tải video về máy rồi chọn «Tải file nhạc».
+* Kỹ thuật: c2pa-python giữ 0.38.1 vì thư viện 0.83.2 còn ghim dưới 0.39; mã lỗi mới music_link_login, music_link_gone, music_link_rate_limited.
+
 [0.4.0]
 * Tải từ Google Drive: nút «Tải lên» trong mỗi thư mục có thêm lựa chọn «Từ Google Drive». Dán link một tệp hoặc một thư mục Drive đã đặt «Bất kỳ ai có đường liên kết», bấm «Xem trước» để thấy tên và dung lượng. Với link thư mục, app liệt kê các tệp ở cấp đầu (không vào thư mục con) kèm ô tích và «Chọn tất cả»; tệp không nhập được (Google Docs, Sheets, Slides, thư mục con, GIF, tệp quá lớn) hiện mờ kèm lý do. Bấm «Tải N tệp» là xong, mỗi lần tối đa 200 tệp.
 * Tệp từ Drive được xử lý y như tệp tải lên từ máy: ảnh được gỡ watermark, video hiện bảng chọn nhạc như hiện nay (không chọn nhạc thì chỉ tách tiếng vào «music», chọn nhạc thì lồng nhạc), nhạc vào thư mục «music». App nhận loại tệp theo nội dung thật, giữ đúng các giới hạn dung lượng và thời lượng, và xoá bản tải về sau khi xử lý.
