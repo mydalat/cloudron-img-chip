@@ -16,6 +16,13 @@ ENV VENV=/app/code/venv \
 # Build gate: the interpreter must be the one the library was measured on.
 RUN python3 --version | grep -F 'Python 3.12.'
 
+# The Cloudron base normally supplies both binaries and their matching shared libraries.
+RUN if [ ! -x /usr/bin/ffmpeg ] || [ ! -x /usr/bin/ffprobe ]; then \
+        apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*; \
+    fi \
+ && /usr/bin/ffmpeg -version >/dev/null \
+ && /usr/bin/ffprobe -version >/dev/null
+
 COPY server/requirements.lock /app/code/server/requirements.lock
 RUN python3 -m venv "${VENV}" \
  && "${VENV}/bin/pip" install --no-cache-dir --no-deps -r /app/code/server/requirements.lock \
