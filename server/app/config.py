@@ -1,6 +1,6 @@
 """Settings from the environment and resources from cgroups.
 
-S3 keys come only from the environment (`cloudron env set`); they are never logged or returned.
+S3 keys and the Google Drive API key come only from the environment (`cloudron env set`); they are never logged or returned.
 """
 
 from __future__ import annotations
@@ -73,6 +73,8 @@ class Settings:
     quality_min_ssim: float = 0.98
     retry_keep_min: float = 30
     ytdlp_enabled: bool = True
+    gdrive_api_key: str = field(default="", repr=False)
+    gdrive_max_files: int = 200
     min_free_disk_gb: float = 3.0
     base_mb: int = 512
     slot_mb: int = 768
@@ -85,6 +87,10 @@ class Settings:
     @property
     def s3_configured(self) -> bool:
         return all(v.strip() for v in (self.s3_endpoint, self.s3_bucket, self.s3_access_key, self.s3_secret_key))
+
+    @property
+    def gdrive_enabled(self) -> bool:
+        return bool(self.gdrive_api_key.strip())
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -108,6 +114,8 @@ class Settings:
             audio_bitrate=_bitrate(), quality_min_ssim=min(1, _float("QUALITY_MIN_SSIM", 0.98)),
             retry_keep_min=_float("RETRY_KEEP_MIN", 30),
             ytdlp_enabled=os.getenv("YTDLP_ENABLED", "1").lower().strip() not in {"0","false","no","off"},
+            gdrive_api_key=os.environ.get("GDRIVE_API_KEY", "").strip(),
+            gdrive_max_files=_int("GDRIVE_MAX_FILES", 200),
             min_free_disk_gb=_float("MIN_FREE_DISK_GB", 3.0),
             base_mb=_int("BASE_MB", 512),
             slot_mb=_int("SLOT_MB", 768),

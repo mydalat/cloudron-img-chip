@@ -87,10 +87,11 @@ D1="${WORK}/data1"; mkdir -p "${D1}"
 run "${D1}"
 wait_ready
 check "status reports s3_configured=false" test "$(status_field s3_configured)" = false
+check "status reports gdrive_enabled=false without a key" test "$(status_field gdrive_enabled)" = false
 check "UI / answers 200" test "$(http_code "http://127.0.0.1:${PORT}/")" = 200
 check "sqlite file exists" docker exec "${NAME}" test -f /app/data/db/app.db
 check "env.sh created" docker exec "${NAME}" test -f /app/data/env.sh
-check "env.sh holds no key names" docker exec "${NAME}" sh -c '! grep -E "^S3_(ACCESS|SECRET)_KEY" /app/data/env.sh'
+check "env.sh holds no key names" docker exec "${NAME}" sh -c '! grep -E "^(S3_(ACCESS|SECRET)_KEY|GDRIVE_API_KEY)" /app/data/env.sh'
 check "/tmp/aiimages writable by the app user" docker exec -u cloudron "${NAME}" sh -c 'echo x > /tmp/aiimages/probe && rm /tmp/aiimages/probe'
 docker exec -u cloudron "${NAME}" sh -c 'df -h /tmp | tail -1'
 check "MI-GAN loads offline as the app user" docker exec -u cloudron "${NAME}" /app/code/venv/bin/python -c "from remove_ai_watermarks.region_eraser import _MIGAN_REPO, _MIGAN_FILE; from huggingface_hub import hf_hub_download; import onnxruntime; onnxruntime.InferenceSession(hf_hub_download(_MIGAN_REPO, _MIGAN_FILE), providers=['CPUExecutionProvider'])"
@@ -106,9 +107,10 @@ check "restart keeps env.sh" test "${sum_before}" = "$(sudo sha256sum "${D1}/env
 echo "=== scenario 2: S3 settings from the environment (cloudron env set) win over env.sh"
 D2="${WORK}/data2"; mkdir -p "${D2}"
 run "${D2}" -e S3_ENDPOINT=http://s3.invalid -e S3_BUCKET=smoke -e S3_ACCESS_KEY=smoke-fake-access -e S3_SECRET_KEY=smoke-fake-secret \
-  -e MAX_UPLOAD_MB=99 -e SMOKE_ONE=smoke= -e SMOKE_MID=a=b=c -e SMOKE_PAD==pad==
+  -e GDRIVE_API_KEY=smoke-fake-gdrive -e MAX_UPLOAD_MB=99 -e SMOKE_ONE=smoke= -e SMOKE_MID=a=b=c -e SMOKE_PAD==pad==
 wait_ready
 check "status reports s3_configured=true" test "$(status_field s3_configured)" = true
+check "status reports gdrive_enabled=true with a (fake) key" test "$(status_field gdrive_enabled)" = true
 check "environment beats the empty env.sh line" expect_env S3_ENDPOINT http://s3.invalid
 check "environment beats the env.sh default" expect_env MAX_UPLOAD_MB 99
 # Values ending in "=" (base64 padding, as a secret key can) must reach the app unchanged; non-secret stand-ins here.

@@ -30,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import housekeeping, media_inputs as inputs
+from . import gdrive, housekeeping, media_inputs as inputs
 from .media_inputs import ApiError, CLIENT_ID
 from .config import VERSION, Resources, Settings, job_weight
 from .db import Database, FolderMissing, MusicConflict, OperationConflict, now
@@ -52,6 +52,7 @@ S3_ERRORS_IN_A_ROW = 3  # this many failed image deletes in a row: the store is 
 DELETE_CHUNK = 50  # images per chunk; a chunk's rows are removed in one transaction once its objects are gone
 DELETE_BUDGET_S = 45.0  # a bulk delete answers within this, before the proxy cuts the request
 PING_SECONDS = 15
+GDRIVE_TIMEOUT_S = 1800.0  # one Drive file must arrive within this
 
 try:  # HEIC/HEIF decoding for uploads from phones
     from pillow_heif import register_heif_opener
@@ -129,6 +130,18 @@ class LinkIn(BaseModel):
     client_upload_id: str | None = Field(default=None, max_length=64)
 
 
+class DriveIn(BaseModel):
+    url: str = Field(max_length=2048)
+
+
+class DriveImportIn(BaseModel):
+    url: str = Field(max_length=2048)
+    file_ids: list[str] | None = Field(default=None, max_length=gdrive.LIST_MAX)
+    music_item_id: str | None = Field(default=None, max_length=64)
+    music_job_id: str | None = Field(default=None, max_length=64)
+    music_start_s: float | None = None
+
+
 class RetryIn(BaseModel):
     music_item_id: str | None = None
     music_job_id: str | None = None
@@ -143,6 +156,7 @@ def create_app(
     settings: Settings | None = None,
     resources: Resources | None = None,
     executor_factory: Callable[[], Executor] | None = None,
+    gdrive_transport: gdrive.Transport | None = None,
 ) -> FastAPI:
     state: dict[str, Any] = {}
     receiving: collections.Counter[str] = collections.Counter()  # uploads whose body is arriving, per folder
@@ -165,12 +179,14 @@ def create_app(
             log.warning("music folder name conflict; choose another MUSIC_FOLDER_NAME")
         broker = Broker()
         storage = Storage(s) if s.s3_configured else None
+        state["drive"] = gdrive.Drive(s.gdrive_api_key, gdrive_transport) if s.gdrive_enabled else None
         state.update(settings=s, resources=res, db=db, broker=broker, storage=storage, last_status=None)
         queue = JobQueue(
             db, broker, s.tmp_dir, res.slots,
             storage_factory=lambda: state["storage"],
             executor_factory=executor_factory or (lambda: default_executor(res.slots, res.onnx_threads)),
             on_status=publish_status, job_timeout=s.job_timeout_s, settings=s, threads=res.onnx_threads,
+            fetch_fn=fetch_gdrive,
         )
         state["queue"] = queue
         publish_status()
@@ -226,7 +242,8 @@ def create_app(
         return {
             "version": VERSION, "s3_configured": s.s3_configured, "slots": res.slots, "mem_mb": res.mem_mb,
             "music_folder_id": (music_folder(False) or {}).get("id"), "music_folder_name": s.music_folder_name,
-            "ytdlp_enabled": s.ytdlp_enabled, "max_video_mb": s.max_video_mb, "max_audio_mb": s.max_audio_mb,
+            "ytdlp_enabled": s.ytdlp_enabled, "gdrive_enabled": s.gdrive_enabled, "gdrive_max_files": s.gdrive_max_files,
+            "max_video_mb": s.max_video_mb, "max_audio_mb": s.max_audio_mb,
             "cpus": res.cpus, "free_disk_gb": round(disk_free_gb(s.tmp_dir), 1), "max_upload_mb": s.max_upload_mb,
             "running": counts.get("processing", 0) + counts.get("uploading", 0), "queued": counts.get("queued", 0),
         }
@@ -466,6 +483,137 @@ def create_app(
                      len(skipped), len(failed))
         return {"deleted": deleted, "skipped": skipped, "failed": failed}
 
+    # Google Drive: a public file or one level of a public folder, imported as if each file had been uploaded here.
+    def drive_client() -> gdrive.Drive:
+        if state.get("drive") is None:
+            raise ApiError(503, "gdrive_disabled", "Chưa cấu hình Google Drive.")
+        return state["drive"]
+
+    def drive_limits() -> dict[str, int]:
+        s = state["settings"]
+        sizes = {"image": s.max_upload_mb, "video": s.max_video_mb, "audio": s.max_audio_mb}
+        return {**{k: v * inputs.MIB for k, v in sizes.items()}, "file": max(sizes.values()) * inputs.MIB}
+
+    async def drive_listing(folder_id: str, url: str) -> tuple[gdrive.Link, dict, list[dict], bool]:
+        """(link, the linked entry, its importable candidates, truncated). A file link lists itself."""
+        drive = drive_client()
+        folder = folder_or_404(folder_id)
+        music = music_folder(False)
+        in_music = music is not None and music["id"] == folder["id"]
+        try:
+            link = gdrive.parse_link(url)
+            meta = await run_in_threadpool(drive.metadata, link.id, link.resource_key)
+            truncated = False
+            if meta.get("mimeType") == gdrive.FOLDER_MIME:
+                entries, truncated = await run_in_threadpool(drive.children, link.id, link.resource_key)
+            else:
+                entries = [meta]
+        except gdrive.DriveError as exc:
+            raise ApiError(exc.status, exc.code, exc.message) from None
+        rows = [gdrive.classify(e, music_folder=in_music, limits=drive_limits()) for e in entries]
+        return link, meta, [r for r in rows if r["id"]], truncated
+
+    def drive_view(row: dict) -> dict:
+        return {k: row[k] for k in ("id", "name", "size", "mime", "media", "supported", "reason")}
+
+    @app.post("/api/folders/{folder_id}/drive/inspect", dependencies=mutating)
+    async def drive_inspect(folder_id: str, body: DriveIn) -> dict[str, Any]:
+        link, meta, rows, truncated = await drive_listing(folder_id, body.url)
+        kind = "folder" if meta.get("mimeType") == gdrive.FOLDER_MIME else "file"
+        return {"kind": kind, "name": clean_name(str(meta.get("name") or "")), "items": [drive_view(r) for r in rows],
+                "truncated": truncated, "max_files": state["settings"].gdrive_max_files}
+
+    @app.post("/api/folders/{folder_id}/drive/import", status_code=202, dependencies=mutating)
+    async def drive_import(folder_id: str, body: DriveImportIn) -> dict[str, Any]:
+        storage()
+        s: Settings = state["settings"]
+        link, meta, rows, _ = await drive_listing(folder_id, body.url)
+        if meta.get("mimeType") != gdrive.FOLDER_MIME:
+            row = rows[0] if rows else None
+            if row is None:
+                raise ApiError(404, "gdrive_not_public", gdrive.NOT_PUBLIC.message)
+            if not row["supported"]:
+                status = {"gdrive_native_doc": 415, "too_large": 413}.get(row["code"], 415)
+                raise ApiError(status, row["code"], row["reason"])
+        skipped: list[dict[str, Any]] = []
+        if body.file_ids is not None:
+            wanted = list(dict.fromkeys(body.file_ids))
+            by_id = {r["id"]: r for r in rows}
+            skipped += [{"id": i, "name": "", "reason": "Không còn trong thư mục Drive."} for i in wanted if i not in by_id]
+            rows = [by_id[i] for i in wanted if i in by_id]
+        chosen = [r for r in rows if r["supported"]]
+        skipped += [{"id": r["id"], "name": r["name"], "reason": r["reason"]} for r in rows if not r["supported"]]
+        if not chosen:
+            raise ApiError(422, "gdrive_nothing", "Không có tệp nào nhập được từ link này.")
+        if len(chosen) > s.gdrive_max_files:
+            raise ApiError(422, "gdrive_too_many", f"Mỗi lần nhập tối đa {s.gdrive_max_files} tệp, hãy chọn bớt.")
+        music: dict[str, Any] = {k: v for k in ("music_item_id", "music_job_id") if (v := getattr(body, k))}
+        if music:
+            start = inputs.music_start({"music_start_s": body.music_start_s or 0})
+            inputs.choose_music(state["db"], ensure_music()["id"], music, start)
+            music["music_start_s"] = start
+        jobs = []
+        for row in chosen:
+            job = inputs.job_record(folder_id, clean_name(row["name"]) or "drive", row["size"])
+            job.update(kind="gdrive", params={"gdrive_id": row["id"], "resource_key": row["resource_key"],
+                                               "gdrive_url": link.canonical, "music": music,
+                                               "reserve": int(2.5 * row["size"])})
+            jobs.append(job)
+        check_space(sum(j["params"]["reserve"] for j in jobs))
+        db, q = state["db"], state["queue"]
+        with contextlib.ExitStack() as scratch:
+            for job in jobs:
+                new_job_dir(job, scratch)
+            with receiving_lock:
+                if folder_id in deleting:
+                    raise FOLDER_GONE
+                try:
+                    for job in jobs:
+                        db.register_jobs(job)
+                except FolderMissing:
+                    raise FOLDER_GONE from None
+            scratch.pop_all()
+        await q.kick()
+        views = [q.view(j["id"]) for j in jobs]
+        for view in views:
+            if view["status"] == "queued":
+                q._publish_job(view["id"])
+        publish_status()
+        log.info("drive import: %d files queued, %d skipped", len(jobs), len(skipped))
+        return {"jobs": views, "skipped": skipped}
+
+    async def fetch_gdrive(job: dict, work: Path, progress: Callable[[float], None]) -> dict[str, Any]:
+        """Download one queued Drive file, then recognise it exactly as an upload (prepare_upload)."""
+        s: Settings = state["settings"]
+        drive = drive_client()
+        params = json.loads(job["params"])
+        raw = work / "upload"
+        expected = max(1, int(job["size"] or 1))
+        received = [0]
+        stop = threading.Event()
+        limit = drive_limits()["file"]
+        task = asyncio.create_task(asyncio.to_thread(
+            drive.download, params["gdrive_id"], params.get("resource_key"), raw, limit, stop=stop,
+            deadline=time.monotonic() + GDRIVE_TIMEOUT_S, progress=lambda n: received.__setitem__(0, n)))
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=1)
+                progress(received[0] * 100 / expected)
+            size = task.result()
+        except asyncio.CancelledError:
+            stop.set()
+            with contextlib.suppress(BaseException):
+                await task
+            raise
+        fresh = inputs.job_record(job["folder_id"], job["name"], size)
+        fresh["id"] = job["id"]
+        await prepare_upload(fresh, raw, dict(params.get("music") or {}), True, ignore_music=True)
+        raw.rename(work / f"source.{fresh['ext']}")
+        return {"kind": fresh.get("kind", "clean"), "ext": fresh["ext"], "weight": fresh["weight"],
+                "megapixels": fresh["megapixels"], "size": size, "depends_on": fresh.get("depends_on"),
+                "params": json.dumps({**fresh["params"], "source": "gdrive", "gdrive_url": params["gdrive_url"]},
+                                     ensure_ascii=False)}
+
     @app.get("/api/folders/{folder_id}/items")
     def list_items(folder_id: str) -> dict[str, Any]:
         folder_or_404(folder_id)
@@ -566,7 +714,9 @@ def create_app(
         except ClientGone:
             raise ApiError(400, "invalid", "Kết nối bị ngắt khi đang tải tệp lên.") from None
 
-    async def prepare_upload(job: dict, raw: Path, fields: dict, media_mode: bool) -> dict | None:
+    async def prepare_upload(job: dict, raw: Path, fields: dict, media_mode: bool, ignore_music: bool = False) -> dict | None:
+        """Recognise the file by its content and fill in the job. ignore_music: a Drive batch carries one music choice
+        for its videos, so the images and tracks of the same batch drop it instead of being refused."""
         s, slots = state["settings"], state["queue"].slots
         folder = music_folder(False)
         in_music = folder is not None and folder["id"] == job["folder_id"]
@@ -576,7 +726,8 @@ def create_app(
                 raise ApiError(413, "too_large", f"Ảnh vượt {s.max_upload_mb} MB.")
             if in_music:
                 raise ApiError(415, "music_folder_audio_only", "Thư mục nhạc chỉ nhận tệp nhạc hoặc video.")
-            inputs.reject_music_options(fields)
+            if not ignore_music:
+                inputs.reject_music_options(fields)
             ext, mp = image
             job.update(ext=ext, megapixels=round(mp, 2), weight=job_weight(mp, slots))
             return None
@@ -586,7 +737,8 @@ def create_app(
         if info["media"] == "audio":
             if not in_music:
                 raise ApiError(422, "audio_needs_music_folder", "Hãy tải tệp nhạc vào thư mục nhạc.")
-            inputs.reject_music_options(fields)
+            if not ignore_music:
+                inputs.reject_music_options(fields)
             inputs.prepare_extract(job, info)
             return None
         if "music_filename" in fields:

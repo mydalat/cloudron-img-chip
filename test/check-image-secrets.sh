@@ -27,14 +27,15 @@ if [[ "${1:-}" == --self-test ]]; then
       "RUN |1 V=1 /bin/sh -c export 'GH_TOKEN=x'" 'RUN |1 V=1 /bin/sh -c (API_KEY=x run)' 'RUN |1 V=1 /bin/sh -c true||DB_PASSWORD=x run' \
       'ENV PGPASSWORD=x' 'ENV APIKEY=x' 'ARG NPMTOKEN=x' 'ENV GITHUBTOKEN=x' 'ENV MYSQLPASSWORD=x' 'ENV ACCESSKEY=x' \
       'ENV NPM_CONFIG__AUTHTOKEN=x' 'ENV OPENAI_APIKEY=x' 'RUN |1 DBPASSWORD=x /bin/sh -c true' \
-      'RUN |1 V=1 /bin/sh -c echo `S3_SECRET_KEY=x`' 'RUN |1 V=1 /bin/sh -c {GH_TOKEN=x;}'; do
+      'RUN |1 V=1 /bin/sh -c echo `S3_SECRET_KEY=x`' 'RUN |1 V=1 /bin/sh -c {GH_TOKEN=x;}' \
+      'ENV GDRIVE_API_KEY=x' 'ARG GDRIVE_API_KEY=x' 'RUN |1 GDRIVE_API_KEY=x /bin/sh -c true'; do
     [[ -n "$(printf '%s\n' "${line}" | history_hits)" ]] || { echo "self-test: history pattern missed: ${line}"; fail=1; }
   done
   for line in 'ENV HF_HOME=/app/code/models' 'ENV HF_HUB_OFFLINE=1' 'RUN |1 YQVERSION=4.53.6 /bin/bash -c curl' 'RUN |1 V=1 /bin/sh -c gpg --keyring=/usr/share/k.gpg x' \
       'RUN |1 V=1 /bin/sh -c apt-key=1 x' 'ENV monkey=1' 'RUN |1 V=1 /bin/sh -c turkey=2 x' 'RUN |1 V=1 /bin/sh -c monkey=1 x'; do
     [[ -z "$(printf '%s\n' "${line}" | history_hits)" ]] || { echo "self-test: history pattern false positive: ${line}"; fail=1; }
   done
-  for name in S3_SECRET_KEY PGPASSWORD APIKEY api_token; do
+  for name in S3_SECRET_KEY GDRIVE_API_KEY PGPASSWORD APIKEY api_token; do
     [[ -n "$(printf '%s=x\n' "${name}" | config_hits)" ]] || { echo "self-test: config pattern missed ${name}"; fail=1; }
   done
   [[ -z "$(printf 'HF_HUB_DISABLE_TELEMETRY=1\nPATH=/usr/bin\nmonkey=1\n' | config_hits)" ]] || { echo "self-test: config pattern false positive"; fail=1; }

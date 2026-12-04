@@ -57,7 +57,8 @@ def test_health_and_status(client):
     st = client.get("/api/status").json()
     assert st["s3_configured"] is True and st["slots"] == 1 and st["version"] == main.VERSION
     assert set(st) == {"version", "s3_configured", "slots", "mem_mb", "cpus", "free_disk_gb", "max_upload_mb", "running", "queued",
-                       "music_folder_name", "music_folder_id", "max_audio_mb", "max_video_mb", "ytdlp_enabled"}
+                       "music_folder_name", "music_folder_id", "max_audio_mb", "max_video_mb", "ytdlp_enabled",
+                       "gdrive_enabled", "gdrive_max_files"}
     assert st["music_folder_id"] == client.get("/api/music").json()["folder_id"]
 
 

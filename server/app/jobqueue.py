@@ -38,6 +38,7 @@ MSG_FAILED = "Xử lý ảnh lỗi, vui lòng tải lại ảnh."
 MSG_BROKEN = "Tiến trình xử lý bị dừng (thường do thiếu RAM), vui lòng tải lại ảnh."
 MSG_UPLOAD = "Không lưu được ảnh lên kho S3, vui lòng tải lại ảnh."
 MSG_TIMEOUT = "Ảnh quá thời gian xử lý, vui lòng tải lại ảnh."
+GDRIVE_PARALLEL = 2  # Google Drive files downloading at once
 
 
 
@@ -84,6 +85,7 @@ class JobQueue:
         on_status: Callable[[], None] | None = None,
         job_timeout: float = 300.0,
         settings: Settings | None = None, threads: int = 1,
+        fetch_fn: Callable[..., Any] | None = None,
     ) -> None:
         self.db, self.broker, self.tmp_dir, self.slots = db, broker, tmp_dir, slots
         self.storage_factory, self.executor_factory, self.process_fn = storage_factory, executor_factory, process_fn
@@ -98,6 +100,10 @@ class JobQueue:
         # reused by a new pool, which would then be mistaken for a killed one and never replaced when it breaks.
         self._timed_out: weakref.WeakSet[Executor] = weakref.WeakSet()
         self.busy = 0
+        # Google Drive downloads run beside processing, never in its slots: fetch_fn(job, work, progress) downloads the
+        # file and returns the columns that turn the row into an ordinary job, which then waits in the queue again.
+        self.fetch_fn = fetch_fn
+        self.fetching = 0
         self.running: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
 
@@ -132,7 +138,17 @@ class JobQueue:
     async def kick(self) -> None:
         async with self._lock:
             started = []
+            blocked = False  # the head does not fit: later jobs wait (FIFO), but Drive downloads may still start
             for job in self.db.queued_jobs():
+                if job.get("kind") == "gdrive":
+                    if self.fetch_fn and self.fetching < GDRIVE_PARALLEL:
+                        self.fetching += 1
+                        self.db.update_job(job["id"], status="processing", stage="gdrive", progress=0, started_at=now())
+                        self.running[job["id"]] = asyncio.create_task(self._run_fetch(job))
+                        started.append(job["id"])
+                    continue
+                if blocked:
+                    continue
                 if job.get("depends_on"):
                     parent = self.db.get_job(job["depends_on"])
                     if parent and parent["status"] in {"queued", "processing", "uploading"}:
@@ -151,7 +167,8 @@ class JobQueue:
                     job["params"] = json.dumps(params)
                     self.db.update_job(job["id"], depends_on=None, params=job["params"])
                 if job["weight"] > self.slots - self.busy:
-                    break
+                    blocked = True
+                    continue
                 self.busy += job["weight"]
                 self.db.update_job(job["id"], status="processing", started_at=now())
                 self.running[job["id"]] = asyncio.create_task(self._run(job))
@@ -280,6 +297,42 @@ class JobQueue:
                 await self.kick()
                 self.on_status()
 
+    async def _run_fetch(self, job: dict[str, Any]) -> None:
+        job_id, work = job["id"], self.job_dir(job["id"])
+        last = [0.0, -1]
+
+        def progress(percent: float) -> None:
+            value = min(99, max(0, int(percent)))
+            stamp = time.monotonic()
+            if value != last[1] and stamp - last[0] >= 1:
+                self.db.update_job(job_id, progress=value)
+                self._publish_job(job_id)
+                last[:] = [stamp, value]
+
+        ready = False
+        try:
+            columns = await self.fetch_fn(job, work, progress)
+            self.db.update_job(job_id, status="queued", stage=None, progress=None, started_at=None, **columns)
+            ready = True
+            self._publish_job(job_id)
+            log.info("job %s fetched from Google Drive", job_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a failed file fails alone, never the batch
+            if hasattr(exc, "code") and hasattr(exc, "message"):
+                self._fail(job_id, exc.message, exc.code)
+            else:
+                log.warning("job %s: Drive import failed: %s", job_id, type(exc).__name__)
+                self._fail(job_id, "Không nhập được tệp từ Google Drive, thử lại sau.", "gdrive_failed")
+        finally:
+            if not ready:
+                shutil.rmtree(work, ignore_errors=True)
+            self.running.pop(job_id, None)
+            self.fetching -= 1
+            if not asyncio.current_task().cancelling():  # type: ignore[union-attr]
+                await self.kick()
+                self.on_status()
+
     async def _run_media(self, job: dict, source: Path, work: Path) -> None:
         from . import media_processor as media
 
@@ -356,7 +409,7 @@ class JobQueue:
             if audio and info["media"] == "video" and provenance == "upload":
                 provenance = "video"
             item = dict(result, id=item_id, name=name, folder_id=folder["id"], s3_key=key, thumb_key=thumb,
-                        source=provenance, source_url=params.get("source_url"), source_note=params.get("source_note"),
+                        source=provenance, source_url=params.get("source_url") or params.get("gdrive_url"), source_note=params.get("source_note"),
                         created_at=job["created_at"], job_id=jid if index == 0 else None)
             items.append(item)
             files.extend([(result["path"], key, CONTENT_TYPES[result["ext"]], name, folder["name"]),
@@ -436,6 +489,8 @@ class JobQueue:
         thumb_key = storage.thumb_key(job["folder_id"], item_id)
         folder_name = folder["name"] if folder else ""
         keys = [key, thumb_key]
+        raw_params = job.get("params") or "{}"
+        params = raw_params if isinstance(raw_params, dict) else json.loads(raw_params)
 
         def put() -> None:
             storage.put_file(Path(result.path), key, CONTENT_TYPES[result.ext], name, folder_name)
@@ -464,6 +519,7 @@ class JobQueue:
         item = {
             "id": item_id, "folder_id": job["folder_id"], "name": name, "s3_key": key, "thumb_key": thumb_key,
             "size": result.size, "width": result.width, "height": result.height, "signals": result.signals,
+            "source": params.get("source"), "source_url": params.get("gdrive_url"),
             # same sort key as the job, so the finished card takes the job card's place
             "created_at": job["created_at"],
         }
