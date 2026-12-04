@@ -1,3 +1,6 @@
+[0.3.2]
+* Mang đúng bản sửa ghi ở mục 0.3.1 (video .mov quay bằng điện thoại không còn bị báo sai «Nhịp hình hoặc hướng quay đã thay đổi»). Bản 0.3.1 không được phát hành vì image của nó thiếu bản sửa này.
+
 [0.3.1]
 * Sửa lỗi video quay bằng điện thoại (thường là tệp .mov) bị báo «Nhịp hình hoặc hướng quay đã thay đổi» dù hình không hề đổi. Bước kiểm chất lượng giờ so nhịp hình theo từng khung, không còn so con số khung hình trung bình mà tệp MP4 tính lại khác đi một chút. Hình vẫn được chép nguyên, không mất chất lượng.
 
