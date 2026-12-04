@@ -56,7 +56,9 @@ def test_health_and_status(client):
     assert client.get("/api/health").json() == {"ok": True}
     st = client.get("/api/status").json()
     assert st["s3_configured"] is True and st["slots"] == 1 and st["version"] == main.VERSION
-    assert set(st) == {"version", "s3_configured", "slots", "mem_mb", "cpus", "free_disk_gb", "max_upload_mb", "running", "queued"}
+    assert set(st) == {"version", "s3_configured", "slots", "mem_mb", "cpus", "free_disk_gb", "max_upload_mb", "running", "queued",
+                       "music_folder_name", "music_folder_id", "max_audio_mb", "max_video_mb", "ytdlp_enabled"}
+    assert st["music_folder_id"] == client.get("/api/music").json()["folder_id"]
 
 
 def test_manifest_version_matches():
@@ -78,7 +80,7 @@ def test_folders_create_list_and_errors(client):
     b = folder(client, "Khác")
     assert a["face"] in FACES
     assert a["face"] != b["face"] and a["item_count"] == 0 and a["latest_at"] is None
-    assert [f["name"] for f in client.get("/api/folders").json()["folders"]] == ["Khác", "Ảnh GPT"]
+    assert [f["name"] for f in client.get("/api/folders").json()["folders"]] == ["Khác", "Ảnh GPT", "music"]
     r = client.post("/api/folders", json={"name": "ảnh gpt"}, headers=ORIGIN)
     assert (r.status_code, r.json()["error"]) == (409, "name_taken")
     for bad in ({"name": "  "}, {"name": "x" * 121}, {}):

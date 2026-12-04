@@ -27,7 +27,7 @@ def test_an_empty_folder_is_deleted_and_announced(client, published):
     published.clear()
     r = delete(client, f["id"])
     assert r.status_code == 204 and r.content == b""
-    assert client.get("/api/folders").json()["folders"] == []
+    assert [f["name"] for f in client.get("/api/folders").json()["folders"]] == ["music"]
     assert published == [("folder_deleted", {"id": f["id"]}, True)]
     assert delete(client, f["id"]).status_code == 404
 
@@ -36,7 +36,7 @@ def test_unknown_folder_and_foreign_origin(client):
     assert delete(client, "f_missing").json()["error"] == "not_found"
     f = folder(client)
     assert delete(client, f["id"], headers={"Origin": "https://evil.example"}).status_code == 403
-    assert len(client.get("/api/folders").json()["folders"]) == 1
+    assert [f["id"] for f in client.get("/api/folders").json()["folders"]] == [f["id"], client.get("/api/music").json()["folder_id"]]
 
 
 def test_a_folder_with_an_image_is_kept(client, published):

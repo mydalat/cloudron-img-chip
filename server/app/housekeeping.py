@@ -2,20 +2,21 @@
 
 At start-up nothing can still be running, so unfinished jobs become errors and the whole scratch area is emptied.
 `python -m app.housekeeping` (Cloudron scheduler, hourly) and the app's own hourly task remove job directories older
-than an hour, except those of jobs still queued or running according to the database: a long queue keeps its files.
+than an hour, except active jobs, incoming uploads and failed link imports whose retry window remains open.
 """
 
 from __future__ import annotations
 
+import fcntl
 import shutil
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from .config import Settings
 from .db import Database
 
-RESTART_MESSAGE = "App khởi động lại, vui lòng tải lại ảnh."
+RESTART_MESSAGE = "App khởi động lại, vui lòng tải lại tệp."
 MAX_AGE_SECONDS = 3600
 
 
@@ -27,7 +28,8 @@ def on_startup(db: Database, tmp_dir: Path) -> int:
     return failed
 
 
-def sweep(tmp_dir: Path, keep: Iterable[str] = (), max_age: float = MAX_AGE_SECONDS) -> list[str]:
+def sweep(tmp_dir: Path, keep: Iterable[str] = (), max_age: float = MAX_AGE_SECONDS,
+          still_owned: Callable[[str], bool] | None = None) -> list[str]:
     removed: list[str] = []
     cutoff = time.time() - max_age
     keep = set(keep)
@@ -39,14 +41,28 @@ def sweep(tmp_dir: Path, keep: Iterable[str] = (), max_age: float = MAX_AGE_SECO
                 continue
         except FileNotFoundError:  # a job finished and removed its directory meanwhile
             continue
-        _remove(child)
+        lease = child / ".receiving"
+        if lease.is_file():
+            try:
+                with lease.open("rb") as fd:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    # The upload may have committed its job after the initial snapshot.
+                    if still_owned and still_owned(child.name):
+                        continue
+                    _remove(child)
+            except (BlockingIOError, FileNotFoundError):
+                continue
+        else:
+            if still_owned and still_owned(child.name):
+                continue
+            _remove(child)
         removed.append(child.name)
     return removed
 
 
 def sweep_unowned(db: Database, tmp_dir: Path) -> list[str]:
-    """Sweep, keeping every directory whose job is still queued, processing or uploading."""
-    return sweep(tmp_dir, keep=db.active_job_ids())
+    """Consult ownership again before unlinking any candidate selected by the first snapshot."""
+    return sweep(tmp_dir, keep=db.sweep_keep_ids(), still_owned=lambda jid: bool(db.sweep_keep_ids(jid)))
 
 
 def _remove(path: Path) -> None:

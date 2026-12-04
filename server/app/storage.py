@@ -17,7 +17,8 @@ from .config import Settings
 
 PRESIGN_SECONDS = 600
 
-CONTENT_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+CONTENT_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp",
+                 "mp4": "video/mp4", "m4a": "audio/mp4"}
 
 
 def content_disposition(name: str) -> str:
@@ -103,8 +104,10 @@ class Storage:
         """The object's body, to read in chunks (iter_chunks) and close."""
         return self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
 
-    def presign(self, key: str, download_name: str | None = None) -> str:
+    def presign(self, key: str, download_name: str | None = None, *, inline: bool = False) -> str:
         params = {"Bucket": self.bucket, "Key": key}
+        if inline:
+            params["ResponseContentDisposition"] = "inline"
         if download_name is not None:
             params["ResponseContentDisposition"] = content_disposition(download_name)
         return self.client.generate_presigned_url("get_object", Params=params, ExpiresIn=PRESIGN_SECONDS)

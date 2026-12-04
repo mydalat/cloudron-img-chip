@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import fcntl
+import json
 import logging
 import re
 import shutil
@@ -29,9 +31,10 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import housekeeping
+from . import housekeeping, media_inputs as inputs
+from .media_inputs import ApiError, CLIENT_ID
 from .config import MAX_MEGAPIXELS, VERSION, Resources, Settings, job_weight
-from .db import Database, FolderMissing, new_id, now
+from .db import Database, FolderMissing, MusicConflict, OperationConflict, now
 from .events import Broker
 from .faces import face_for
 from .jobqueue import JobQueue, default_executor
@@ -43,7 +46,6 @@ from .zips import ZIP_MAX_ITEMS, Entry, ZipResponse, Zips, ZipUnavailable, uniqu
 log = logging.getLogger("img.api")
 
 NAME_MAX = 120
-CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")  # browser-side upload id (a UUID)
 BATCH_MAX = 500  # ids per rename/delete request; the interface sends larger selections in several requests
 FOLDERS_MAX = 100  # folders per bulk delete request
 S3_DELETE_WORKERS = 8  # parallel single-object deletes (each is one short S3 request)
@@ -59,11 +61,6 @@ try:  # HEIC/HEIF decoding for uploads from phones
     register_heif_opener()
 except ImportError:  # pragma: no cover
     pass
-
-
-class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str) -> None:
-        self.status, self.code, self.message = status, code, message
 
 
 NOT_FOUND = ApiError(404, "not_found", "Không tìm thấy.")
@@ -127,6 +124,17 @@ class FoldersDeleteIn(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=FOLDERS_MAX)
 
 
+class LinkIn(BaseModel):
+    url: str = Field(max_length=2048)
+    note: str = Field(max_length=1024)
+    client_upload_id: str | None = Field(default=None, max_length=64)
+
+
+class RetryIn(BaseModel):
+    music_item_id: str | None = None
+    music_job_id: str | None = None
+
+
 class ZipIn(BaseModel):
     folder_id: str
     ids: list[str] = Field(min_length=1, max_length=ZIP_MAX_ITEMS)
@@ -140,6 +148,8 @@ def create_app(
     state: dict[str, Any] = {}
     receiving: collections.Counter[str] = collections.Counter()  # uploads whose body is arriving, per folder
     receiving_lock = threading.Lock()
+    deleting_items: set[str] = set()
+    reservations: dict[str, int] = {}
     deleting: set[str] = set()  # folders whose images are being removed: no new upload may start in them
     zips = Zips()
 
@@ -150,6 +160,10 @@ def create_app(
         db = Database(s.db_path)
         db.migrate()
         failed = housekeeping.on_startup(db, s.tmp_dir)
+        try:
+            db.music_folder(s.music_folder_name)
+        except MusicConflict:
+            log.warning("music folder name conflict; choose another MUSIC_FOLDER_NAME")
         broker = Broker()
         storage = Storage(s) if s.s3_configured else None
         state.update(settings=s, resources=res, db=db, broker=broker, storage=storage, last_status=None)
@@ -157,9 +171,11 @@ def create_app(
             db, broker, s.tmp_dir, res.slots,
             storage_factory=lambda: state["storage"],
             executor_factory=executor_factory or (lambda: default_executor(res.slots, res.onnx_threads)),
-            on_status=publish_status, job_timeout=s.job_timeout_s,
+            on_status=publish_status, job_timeout=s.job_timeout_s, settings=s, threads=res.onnx_threads,
         )
         state["queue"] = queue
+        await reconcile_uploads()
+        publish_status()
         log.info("img.chip %s: %d slots (%d MB, %d CPUs), s3 %s, %d unfinished jobs failed at start-up",
                  VERSION, res.slots, res.mem_mb, res.cpus, "configured" if storage else "not configured", failed)
         sweeper = asyncio.create_task(sweep_hourly())
@@ -170,13 +186,32 @@ def create_app(
             sweeper.cancel()
             await queue.close()
 
+    async def reconcile_uploads() -> None:
+        db, st = state["db"], state["storage"]
+        if not st:
+            return
+        for pending in db.pending_uploads():
+            job = db.get_job(pending["id"])
+            if job and job["status"] == "error":
+                if await asyncio.to_thread(JobQueue._forget, st, json.loads(pending["pending_keys"])):
+                    db.update_job(job["id"], pending_keys=None)
+
     async def sweep_hourly() -> None:
         while True:
             await asyncio.sleep(3600)
             try:
+                await reconcile_uploads()
                 housekeeping.sweep_unowned(state["db"], state["settings"].tmp_dir)
             except Exception as exc:  # noqa: BLE001 - keep sweeping next hour
                 log.warning("hourly sweep failed: %s", type(exc).__name__)
+
+    def music_folder(create: bool = True) -> dict | None:
+        try:
+            return state["db"].music_folder(state["settings"].music_folder_name, create)
+        except MusicConflict:
+            if create:
+                raise ApiError(409, "music_folder_conflict", "Tên thư mục nhạc đang chứa ảnh. Hãy đổi MUSIC_FOLDER_NAME.") from None
+            return None
 
     def status() -> dict[str, Any]:
         s: Settings = state["settings"]
@@ -184,13 +219,15 @@ def create_app(
         counts = state["db"].count_jobs()
         return {
             "version": VERSION, "s3_configured": s.s3_configured, "slots": res.slots, "mem_mb": res.mem_mb,
+            "music_folder_id": (music_folder(False) or {}).get("id"), "music_folder_name": s.music_folder_name,
+            "ytdlp_enabled": s.ytdlp_enabled, "max_video_mb": s.max_video_mb, "max_audio_mb": s.max_audio_mb,
             "cpus": res.cpus, "free_disk_gb": round(disk_free_gb(s.tmp_dir), 1), "max_upload_mb": s.max_upload_mb,
             "running": counts.get("processing", 0) + counts.get("uploading", 0), "queued": counts.get("queued", 0),
         }
 
     def publish_status() -> None:
         st = status()
-        key = (st["running"], st["queued"], st["s3_configured"])
+        key = (st["running"], st["queued"], st["s3_configured"], st["music_folder_id"])
         if key != state["last_status"]:
             state["last_status"] = key
             state["broker"].publish("status", st)
@@ -237,6 +274,38 @@ def create_app(
     def get_status() -> dict[str, Any]:
         return status()
 
+    def ensure_music() -> dict:
+        with receiving_lock:
+            previous = music_folder(False)
+            if previous and previous["id"] in deleting:
+                raise ApiError(409, "folder_busy", "Thư mục nhạc đang được xoá.")
+            folder = music_folder()
+        if not previous:
+            state["broker"].publish("folder", folder_view(folder))
+            publish_status()
+        return folder
+
+    @app.get("/api/music")
+    async def get_music() -> dict:
+        folder = ensure_music()
+        return {"folder_id": folder["id"], "items": [
+            {**item_view(i), "source_url": i["source_url"], "source_note": i["source_note"]}
+            for i in state["db"].list_items(folder["id"]) if i["media"] == "audio"]}
+
+    @app.post("/api/music/from-url", status_code=202, dependencies=mutating)
+    async def from_url(body: LinkIn) -> dict:
+        storage()
+        folder = ensure_music()
+        job = inputs.link_job(folder["id"], body.url, body.note, state["settings"], body.client_upload_id)
+        check_space(job["params"]["reserve"])
+        work = state["queue"].job_dir(job["id"])
+        work.mkdir(parents=True)
+        try:
+            return await submit_checked(job)
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+
     @app.get("/api/folders")
     def list_folders() -> dict[str, Any]:
         return {"folders": [folder_view(f) for f in state["db"].list_folders()]}
@@ -261,11 +330,13 @@ def create_app(
     @app.delete("/api/folders/{folder_id}", status_code=204, dependencies=mutating)
     async def delete_folder(folder_id: str) -> Response:
         """Only an empty folder: no image and no unfinished job. Nothing to remove from S3."""
+        retained: list[str] = []
         def delete() -> str:
             with receiving_lock:
+                retained.extend(state["db"].retained_ids(folder_id))
                 if folder_id in deleting:
                     return "deleting"
-                return state["db"].delete_empty_folder(folder_id, receiving=receiving[folder_id] > 0)
+                return state["db"].delete_empty_folder(folder_id, receiving=receiving[folder_id] > 0 or folder_busy(folder_id))
 
         result = await run_in_threadpool(delete)
         if result == "missing":
@@ -276,7 +347,10 @@ def create_app(
             raise ApiError(409, "folder_busy", "Thư mục đang có ảnh tải lên hoặc đang xử lý, thử lại sau.")
         if result == "deleting":
             raise ApiError(409, "folder_deleting", "Thư mục đang được xoá.")
+        for jid in retained:
+            state["queue"].expire_retry(jid)
         state["broker"].publish("folder_deleted", {"id": folder_id})
+        publish_status()
         return Response(status_code=204)
 
     @app.post("/api/folders/delete", dependencies=mutating)
@@ -290,6 +364,7 @@ def create_app(
         deleted: list[str] = []
         skipped: list[dict[str, str]] = []
         failed: list[dict[str, str]] = []
+        dropped_retries: list[str] = []
         gone_items: list[dict[str, Any]] = []  # kept here: an error part-way still announces what was removed
         deadline = time.monotonic() + DELETE_BUDGET_S
 
@@ -341,6 +416,8 @@ def create_app(
                     activity = db.folder_activity(folder_id)
                     if activity != "missing" and folder_id in deleting:
                         activity = "deleting"
+                    elif activity == "idle" and folder_busy(folder_id):
+                        activity = "in_progress"
                     elif activity == "idle" and receiving[folder_id] > 0:
                         activity = "in_progress"
                     if activity == "idle":
@@ -360,9 +437,11 @@ def create_app(
                             return
                         continue
                     # Marked and idle: no job could start meanwhile, nor another delete, so this is "deleted".
+                    retained = db.retained_ids(folder_id)
                     result = db.delete_empty_folder(folder_id)
                     if result == "deleted":
                         deleted.append(folder_id)
+                        dropped_retries.extend(retained)
                     else:
                         skipped.append({"id": folder_id, "reason": "not_found" if result == "missing" else "folder_busy"})
                 finally:
@@ -372,10 +451,14 @@ def create_app(
         try:
             await run_in_threadpool(run)
         finally:
+            for jid in dropped_retries:
+                state["queue"].expire_retry(jid)
             for folder_id, group in by_folder(gone_items).items():
                 state["broker"].publish("items_deleted", {"folder_id": folder_id, "ids": [i["id"] for i in group]})
             for folder_id in deleted:
                 state["broker"].publish("folder_deleted", {"id": folder_id})
+        if deleted:
+            publish_status()
         if deleted or gone_items or failed:
             log.info("bulk delete: %d folders and %d images deleted, %d skipped, %d failed", len(deleted), len(gone_items),
                      len(skipped), len(failed))
@@ -413,51 +496,160 @@ def create_app(
             if receiving[folder_id] <= 0:
                 del receiving[folder_id]
 
-    async def receive_upload(folder_id: str, request: Request) -> dict[str, Any]:
-        # Every check runs before the body is read: nothing reaches the disk for a request that will be refused.
-        s: Settings = state["settings"]
-        storage()
-        if disk_free_gb(s.tmp_dir) < s.min_free_disk_gb:
-            raise ApiError(507, "disk_full", "Ổ đĩa tạm của app sắp đầy, thử lại sau ít phút.")
-        limit = s.max_upload_mb * 1024 * 1024
-        too_large = ApiError(413, "too_large", f"Ảnh vượt {s.max_upload_mb} MB.")
-        declared = request.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > limit + HEADER_ALLOWANCE:
-            raise too_large
-        job_id = new_id("j")
-        work = s.tmp_dir / job_id
-        work.mkdir(parents=True)
-        raw = work / "upload"
-        try:
+    def folder_busy(folder_id: str) -> bool:
+        if state["db"].folder_has_pending(folder_id):
+            return True
+        folder = music_folder(False)
+        if not folder or folder["id"] != folder_id:
+            return False
+        with state["db"].connect() as conn:
+            return conn.execute("""SELECT 1 FROM jobs WHERE kind='video' AND
+                                status IN ('queued','processing','uploading') LIMIT 1""").fetchone() is not None
+
+    def check_space(extra: int = 0) -> None:
+        s = state["settings"]
+        available = (disk_free_gb(s.tmp_dir) - s.min_free_disk_gb) * 1024**3
+        if available < sum(reservations.values()) + state["db"].reserved_bytes() + extra:
+            raise ApiError(507, "disk_full", "Ổ đĩa tạm của app không đủ chỗ cho lượt này.")
+
+    async def submit_checked(job: dict, parent: dict | None = None) -> dict:
+        q = state["queue"]
+        db = state["db"]
+        with receiving_lock:
+            if job["folder_id"] in deleting or (parent and parent["folder_id"] in deleting):
+                raise FOLDER_GONE
+            if job.get("kind") == "video":
+                folder = music_folder()
+                if folder["id"] in deleting:
+                    raise ApiError(409, "folder_busy", "Thư mục nhạc đang được xoá.")
+                item_id = job["params"].get("music_item_id")
+                if item_id and (item_id in deleting_items or not db.get_items([item_id])):
+                    raise ApiError(404, "music_item_not_found", "Bài nhạc không còn.")
             try:
-                filename, written, fields = await receive_file(request, raw, limit)
-            except UploadTooLarge:
-                raise too_large from None
-            except BadUpload:
-                raise ApiError(422, "invalid", "Yêu cầu tải lên không hợp lệ hoặc thiếu tệp ảnh.") from None
-            except ClientGone:
-                log.info("upload %s: client disconnected", job_id)
-                raise ApiError(400, "invalid", "Kết nối bị ngắt khi đang tải ảnh lên.") from None
-            ext, megapixels = await asyncio.to_thread(inspect_image, raw)
-            raw.rename(work / f"source.{ext}")
-        except BaseException:
-            shutil.rmtree(work, ignore_errors=True)
-            raise
-        name = clean_name(filename) or f"anh.{ext}"
-        client_upload_id = fields.get("client_upload_id") or None
-        if client_upload_id is not None and not CLIENT_ID.fullmatch(client_upload_id):
-            shutil.rmtree(work, ignore_errors=True)
-            raise ApiError(422, "invalid", "Mã lượt tải không hợp lệ.")
-        res: Resources = state["resources"]
-        job = {"id": job_id, "folder_id": folder_id, "name": name, "size": written, "megapixels": round(megapixels, 2),
-               "weight": job_weight(megapixels, res.slots), "ext": ext, "created_at": now(), "client_upload_id": client_upload_id}
-        try:
-            view = await state["queue"].submit(job)
-        except FolderMissing:
-            shutil.rmtree(work, ignore_errors=True)
-            raise FOLDER_GONE from None
-        log.info("job %s queued (%.1f MP)", job_id, megapixels)
+                actual = db.register_jobs(job, parent)
+            except FolderMissing:
+                raise FOLDER_GONE from None
+            except OperationConflict:
+                raise ApiError(409, "operation_conflict", "Mã lượt tải đã dùng cho tệp hoặc lựa chọn khác.") from None
+        if actual != job["id"]:
+            shutil.rmtree(q.job_dir(job["id"]), ignore_errors=True)
+            if parent:
+                shutil.rmtree(q.job_dir(parent["id"]), ignore_errors=True)
+        await q.kick()
+        view = q.view(actual)
+        if view["status"] == "queued":
+            q._publish_job(actual)
+            publish_status()
         return view
+
+    async def receive_upload(folder_id: str, request: Request) -> dict[str, Any]:
+        s = state["settings"]
+        storage()
+        check_space()
+        media_mode = request.query_params.get("media") == "1"
+        primary_limit = (max(s.max_video_mb, s.max_audio_mb, s.max_upload_mb) if media_mode else s.max_upload_mb) * inputs.MIB
+        extra_limit = s.max_audio_mb * inputs.MIB if media_mode else 0
+        too_large = ApiError(413, "video_too_large" if media_mode else "too_large",
+                             f"Tệp vượt dung lượng cho phép ({primary_limit // inputs.MIB} MiB).")
+        declared = request.headers.get("content-length", "")
+        total = primary_limit + extra_limit + HEADER_ALLOWANCE
+        length = int(declared) if declared.isdigit() and len(declared) < 20 else total
+        if length > total:
+            raise too_large
+        job = inputs.job_record(folder_id, "")
+        jid = job["id"]
+        q = state["queue"]
+        work = q.job_dir(jid)
+        reserve = int(2.5 * length) if media_mode else length
+        check_space(reserve)
+        reservations[jid] = reserve
+        parent = None
+        try:
+            work.mkdir(parents=True)
+            raw = work / "upload"
+            with (work / ".receiving").open("wb") as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX)
+                try:
+                    if media_mode:
+                        def minimum_space() -> None:
+                            if disk_free_gb(s.tmp_dir) < s.min_free_disk_gb:
+                                raise ApiError(507, "disk_full", "Ổ đĩa tạm không còn đủ chỗ.")
+                        filename, written, fields = await receive_file(request, raw, primary_limit, extra_limit, minimum_space)
+                    else:
+                        filename, written, fields = await receive_file(request, raw, primary_limit)
+                except UploadTooLarge:
+                    raise too_large from None
+                except BadUpload:
+                    raise ApiError(422, "invalid", "Yêu cầu tải lên không hợp lệ hoặc thiếu tệp.") from None
+                except ClientGone:
+                    raise ApiError(400, "invalid", "Kết nối bị ngắt khi đang tải tệp lên.") from None
+                job.update(name=clean_name(filename) or "upload", size=written)
+                music = music_folder(False)
+                try:
+                    ext, mp = await asyncio.to_thread(inspect_image, raw)
+                except ApiError as exc:
+                    if not media_mode or exc.code != "not_image" or "MP vượt" in exc.message:
+                        raise
+                    info = await inputs.inspect_media(raw, s)
+                    if not music and (info["media"] == "video" or fields.get("music_item_id")):
+                        music = ensure_music()
+                    if music and folder_id == music["id"]:
+                        inputs.prepare_extract(job, info)
+                    elif info["media"] == "audio":
+                        raise ApiError(422, "audio_needs_music_folder", "Hãy tải tệp nhạc vào thư mục nhạc.")
+                    else:
+                        from .media_processor import can_copy
+
+                        choices = [fields.get(k) for k in ("music_item_id", "music_job_id", "music_url", "music_file_digest")]
+                        if sum(bool(value) for value in choices) != 1:
+                            raise ApiError(422, "music_choice_required", "Chọn một nguồn nhạc cho video.")
+                        music = ensure_music()
+                        start = inputs.music_start(fields)
+                        if fields.get("music_url"):
+                            parent = inputs.link_job(music["id"], fields["music_url"], fields.get("music_note", ""), s)
+                        elif fields.get("music_file_digest"):
+                            attached = work / "music-upload"
+                            track = await inputs.inspect_media(attached, s)
+                            parent = inputs.job_record(music["id"], clean_name(fields["music_filename"]), attached.stat().st_size)
+                            inputs.prepare_extract(parent, track)
+                        if parent:
+                            q.job_dir(parent["id"]).mkdir()
+                            if fields.get("music_file_digest"):
+                                attached.rename(q.job_dir(parent["id"]) / "source.media")
+                            dependency, choice = parent["id"], {"link_dependency": bool(fields.get("music_url"))}
+                        else:
+                            dependency, choice = inputs.choose_music(state["db"], music["id"], fields)
+                        if choice.get("music_item_id"):
+                            track = state["db"].get_items([choice["music_item_id"]])
+                            if not track or start >= track[0]["duration"]:
+                                raise ApiError(422, "invalid", "Điểm bắt đầu phải nằm trong bài nhạc.")
+                        large = info["width"] * info["height"] > 1920 * 1080
+                        weight = q.slots if large else (1 if can_copy(info) else min(2, q.slots))
+                        estimate = max(written, int(info["duration"] * 2_600_000)) + s.max_audio_mb * inputs.MIB
+                        job.update(kind="video", depends_on=dependency, weight=weight,
+                                   params={"info": info, "reserve": estimate, "music_start_s": start, **choice})
+                    ext = "media"
+                else:
+                    if written > s.max_upload_mb * inputs.MIB:
+                        raise ApiError(413, "too_large", f"Ảnh vượt {s.max_upload_mb} MB.")
+                    if music and music["id"] == folder_id:
+                        raise ApiError(415, "music_folder_audio_only", "Thư mục nhạc chỉ nhận nhạc hoặc video có tiếng.")
+                    job.update(ext=ext, megapixels=round(mp, 2), weight=job_weight(mp, q.slots))
+                if fields.get("music_file_digest") and not parent:
+                    raise ApiError(422, "invalid", "Tệp nhạc đi kèm chỉ dùng khi lồng video.")
+                raw.rename(work / f"source.{ext}")
+                inputs.operation(job, fields.get("client_upload_id"), fields)
+                reservations.pop(jid, None)
+                check_space(job["params"].get("reserve", 0) + (parent["params"]["reserve"] if parent else 0))
+                return await submit_checked(job, parent)
+        except BaseException:
+            if state["db"].get_job(jid) is None:
+                shutil.rmtree(work, ignore_errors=True)
+                if parent:
+                    shutil.rmtree(q.job_dir(parent["id"]), ignore_errors=True)
+            raise
+        finally:
+            reservations.pop(jid, None)
 
     def inspect_image(path: Path) -> tuple[str, float]:
         """Trust the bytes, not the browser: Pillow must recognise one of the supported formats."""
@@ -491,14 +683,47 @@ def create_app(
         return {"jobs": [job_view(j, positions.get(j["id"])) for j in rows]}
 
     @app.delete("/api/jobs/{job_id}", status_code=204, dependencies=mutating)
-    def dismiss_job(job_id: str) -> Response:
+    async def dismiss_job(job_id: str) -> Response:
         job = state["db"].get_job(job_id)
         if job is None:
             raise NOT_FOUND
         if job["status"] != "error":
             raise ApiError(422, "invalid", "Chỉ bỏ được ảnh bị lỗi.")
+        if job["pending_keys"]:
+            raise ApiError(409, "cleanup_pending", "Kho đang chờ dọn tệp chưa lưu xong, thử lại sau.")
+        state["queue"].expire_retry(job_id)
         state["db"].delete_job(job_id)
+        state["broker"].publish("job_deleted", {"id": job_id})
         return Response(status_code=204)
+
+    @app.post("/api/jobs/{job_id}/retry", status_code=202, dependencies=mutating)
+    async def retry(job_id: str, body: RetryIn) -> dict:
+        db, q = state["db"], state["queue"]
+        job = db.get_job(job_id)
+        if not job:
+            raise NOT_FOUND
+        if (job["status"] != "error" or not job["retry_until"] or job["retry_until"] <= time.time()
+                or not (q.job_dir(job_id) / "source.media").is_file()):
+            raise ApiError(409, "retry_unavailable", "Nguồn đã hết hạn hoặc đang xử lý. Hãy chọn lại tệp.")
+        folder = ensure_music()
+        with receiving_lock:
+            dependency, choice = inputs.choose_music(db, folder["id"], body.model_dump())
+            if (choice.get("music_item_id") in deleting_items or folder["id"] in deleting
+                    or job["folder_id"] in deleting):
+                raise ApiError(409, "folder_busy", "Thư mục hoặc bài nhạc đang được xoá.")
+            params = json.loads(job["params"])
+            params.pop("music_item_id", None)
+            params.update(link_dependency=False, music_start_s=0)
+            params.update(choice)
+            check_space(params.get("reserve", 0))
+            db.update_job(job_id, params=json.dumps(params), depends_on=dependency, status="queued", stage=None,
+                          retry_until=None, error=None, error_code=None, started_at=None, finished_at=None, progress=0)
+        timer = q.retry_timers.pop(job_id, None)
+        if timer:
+            timer.cancel()
+        await q.kick()
+        q._publish_job(job_id)
+        return q.view(job_id)
 
     def by_folder(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
         groups: dict[str, list[dict[str, Any]]] = {}
@@ -550,9 +775,15 @@ def create_app(
                 db.delete_item(item["id"])
                 deleted.append(item)
 
+        with receiving_lock:
+            if state["db"].pending_music(body.ids) or deleting_items.intersection(body.ids):
+                raise ApiError(409, "music_busy", "Bài nhạc đang được dùng, thử lại sau.")
+            deleting_items.update(body.ids)
         try:
             await run_in_threadpool(delete)
         finally:
+            with receiving_lock:
+                deleting_items.difference_update(body.ids)
             for folder_id, group in by_folder(deleted).items():
                 state["broker"].publish("items_deleted", {"folder_id": folder_id, "ids": [i["id"] for i in group]})
         return {"deleted": [i["id"] for i in deleted]}
@@ -565,6 +796,11 @@ def create_app(
     def thumb(item_id: str) -> RedirectResponse:
         item = items_or_404([item_id])[0]
         return redirect(storage().presign(item["thumb_key"]), cache=True)
+
+    @app.get("/api/items/{item_id}/media")
+    def media(item_id: str) -> RedirectResponse:
+        item = items_or_404([item_id])[0]
+        return redirect(storage().presign(item["s3_key"], inline=True), cache=False)
 
     @app.get("/api/items/{item_id}/download")
     def download(item_id: str) -> RedirectResponse:

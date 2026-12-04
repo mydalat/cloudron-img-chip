@@ -35,7 +35,7 @@ def test_several_folders_go_with_every_image_and_version(client, published):
     r = bulk(client, [a["id"], b["id"], empty["id"], a["id"]])
     assert r.status_code == 200
     assert r.json() == {"deleted": [a["id"], b["id"], empty["id"]], "skipped": [], "failed": []}
-    assert client.get("/api/folders").json()["folders"] == []
+    assert [f["name"] for f in client.get("/api/folders").json()["folders"]] == ["music"]
     assert all_versions() == []  # no object, no version, no delete marker left
     events = [(e, d) for e, d, _ in published if e in ("items_deleted", "folder_deleted")]
     assert sorted(next(d["ids"] for e, d in events if e == "items_deleted" and d["folder_id"] == a["id"])) == sorted(a_items)
@@ -49,7 +49,7 @@ def test_busy_and_unknown_folders_are_skipped_and_kept(client):
     r = bulk(client, [busy["id"], idle["id"], "f_missing"])
     assert r.json() == {"deleted": [idle["id"]], "failed": [],
                         "skipped": [{"id": busy["id"], "reason": "folder_busy"}, {"id": "f_missing", "reason": "not_found"}]}
-    assert [f["id"] for f in client.get("/api/folders").json()["folders"]] == [busy["id"]]
+    assert [f["id"] for f in client.get("/api/folders").json()["folders"]] == [busy["id"], client.get("/api/music").json()["folder_id"]]
     assert len(client.get(f"/api/folders/{busy['id']}/items").json()["items"]) == 1
 
 

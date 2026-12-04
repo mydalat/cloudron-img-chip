@@ -7,8 +7,11 @@ Migrations are numbered and only ever appended.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import sqlite3
+import tempfile
+import time
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -63,9 +66,39 @@ MIGRATIONS: list[str] = [
     ALTER TABLE jobs ADD COLUMN client_upload_id TEXT;
     CREATE INDEX jobs_client_upload ON jobs(client_upload_id) WHERE client_upload_id IS NOT NULL;
     """,
+    """
+    ALTER TABLE items ADD COLUMN media TEXT NOT NULL DEFAULT 'image';
+    ALTER TABLE items ADD COLUMN duration REAL;
+    ALTER TABLE items ADD COLUMN codec TEXT;
+    ALTER TABLE items ADD COLUMN source TEXT;
+    ALTER TABLE items ADD COLUMN source_url TEXT;
+    ALTER TABLE items ADD COLUMN source_note TEXT;
+    ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'clean';
+    ALTER TABLE jobs ADD COLUMN params TEXT NOT NULL DEFAULT '{}';
+    ALTER TABLE jobs ADD COLUMN depends_on TEXT;
+    ALTER TABLE jobs ADD COLUMN progress INTEGER;
+    ALTER TABLE jobs ADD COLUMN stage TEXT;
+    ALTER TABLE jobs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE jobs ADD COLUMN error_code TEXT;
+    ALTER TABLE jobs ADD COLUMN retry_until REAL;
+    ALTER TABLE jobs ADD COLUMN operation_id TEXT;
+    ALTER TABLE jobs ADD COLUMN fingerprint TEXT;
+    ALTER TABLE jobs ADD COLUMN pending_keys TEXT;
+    CREATE UNIQUE INDEX jobs_operation ON jobs(operation_id) WHERE operation_id IS NOT NULL;
+    CREATE INDEX jobs_dependency ON jobs(depends_on) WHERE depends_on IS NOT NULL;
+    """,
 ]
 
 ACTIVE = ("queued", "processing", "uploading")
+PENDING_IN_FOLDER = "SELECT 1 FROM jobs WHERE folder_id=? AND pending_keys IS NOT NULL LIMIT 1"
+
+
+class OperationConflict(ValueError):
+    """An operation id already belongs to another request."""
+
+
+class MusicConflict(ValueError):
+    """A pre-existing folder of this name contains other media."""
 
 
 class FolderMissing(LookupError):
@@ -116,6 +149,20 @@ class Database:
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if 0 < version < len(MIGRATIONS):
+                fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix="migration-", suffix=".tmp")
+                os.close(fd)
+                try:
+                    backup = sqlite3.connect(temporary)
+                    try:
+                        conn.backup(backup)
+                        if backup.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                            raise sqlite3.DatabaseError("SQLite backup check failed")
+                    finally:
+                        backup.close()
+                    os.replace(temporary, self.path.with_suffix(f".v{version}.backup"))
+                finally:
+                    Path(temporary).unlink(missing_ok=True)
             for i, script in enumerate(MIGRATIONS[version:], start=version + 1):
                 conn.executescript(f"BEGIN; {script}; PRAGMA user_version = {i}; COMMIT;")
 
@@ -150,6 +197,47 @@ class Database:
         assert folder is not None
         return folder
 
+    def music_folder(self, name: str, create: bool = True) -> dict[str, Any] | None:
+        from .faces import face_for
+
+        key = name_key(name)
+        with (self.tx() if create else self.connect()) as conn:
+            found = conn.execute("SELECT id FROM folders WHERE name_key = ?", (key,)).fetchone()
+            if not found:
+                if not create:
+                    return None
+                fid = new_id("f")
+                conn.execute("INSERT INTO folders VALUES (?, ?, ?, ?, ?)",
+                             (fid, name, key, face_for(name, []), now()))
+            else:
+                fid = found["id"]
+                if conn.execute("SELECT 1 FROM items WHERE folder_id = ? AND media != 'audio' LIMIT 1", (fid,)).fetchone():
+                    raise MusicConflict
+        return self.get_folder(fid)
+
+    def pending_music(self, item_ids: list[str]) -> bool:
+        if not item_ids:
+            return False
+        with self.connect() as conn:
+            rows = conn.execute("""SELECT json_extract(j.params, '$.music_item_id'), p.item_id
+                FROM jobs j LEFT JOIN jobs p ON p.id = j.depends_on
+                WHERE j.kind = 'video' AND j.status IN ('queued','processing','uploading')""")
+            ids = set(item_ids)
+            return any(direct in ids or parent in ids for direct, parent in rows)
+
+    def retained_ids(self, folder_id: str) -> list[str]:
+        """Source directories to remove immediately when their error rows are deleted with the folder."""
+        with self.connect() as conn:
+            return [r[0] for r in conn.execute(
+                "SELECT id FROM jobs WHERE folder_id=? AND status='error' AND retry_until IS NOT NULL",
+                (folder_id,),
+            )]
+
+    def folder_has_pending(self, folder_id: str) -> bool:
+        """A failed upload can still own S3 keys until compensation succeeds."""
+        with self.connect() as conn:
+            return conn.execute(PENDING_IN_FOLDER, (folder_id,)).fetchone() is not None
+
     def delete_empty_folder(self, folder_id: str, receiving: bool = False) -> str:
         """'deleted', 'missing', 'has_images', or 'in_progress' when a job is unfinished or a file is arriving (receiving).
 
@@ -159,6 +247,8 @@ class Database:
         with self.tx() as conn:
             if conn.execute("SELECT 1 FROM folders WHERE id = ?", (folder_id,)).fetchone() is None:
                 return "missing"
+            if conn.execute(PENDING_IN_FOLDER, (folder_id,)).fetchone():
+                return "in_progress"
             if conn.execute("SELECT 1 FROM items WHERE folder_id = ? LIMIT 1", (folder_id,)).fetchone():
                 return "has_images"
             active = conn.execute(
@@ -204,11 +294,18 @@ class Database:
 
     def insert_item(self, item: dict[str, Any]) -> None:
         with self.tx() as conn:
-            conn.execute(
-                """INSERT INTO items (id, folder_id, name, s3_key, thumb_key, size, width, height, signals, created_at)
-                   VALUES (:id, :folder_id, :name, :s3_key, :thumb_key, :size, :width, :height, :signals, :created_at)""",
-                {**item, "signals": json.dumps(item["signals"], ensure_ascii=False)},
-            )
+            self._write_item(conn, item)
+
+    @staticmethod
+    def _write_item(conn: sqlite3.Connection, item: dict[str, Any]) -> None:
+        values = dict(media="image", duration=None, codec=None, source=None, source_url=None, source_note=None)
+        values.update(item)
+        values["signals"] = json.dumps(item["signals"], ensure_ascii=False)
+        conn.execute("""INSERT INTO items
+            (id, folder_id, name, s3_key, thumb_key, size, width, height, signals, created_at,
+             media, duration, codec, source, source_url, source_note)
+            VALUES (:id,:folder_id,:name,:s3_key,:thumb_key,:size,:width,:height,:signals,:created_at,
+                    :media,:duration,:codec,:source,:source_url,:source_note)""", values)
 
     def rename_item(self, item_id: str, name: str) -> None:
         with self.tx() as conn:
@@ -227,14 +324,29 @@ class Database:
     # jobs
     def insert_job(self, job: dict[str, Any]) -> None:
         """Raises FolderMissing when the folder was deleted after the upload started."""
+        self.register_jobs(job)
+
+    def register_jobs(self, job: dict[str, Any], parent: dict[str, Any] | None = None) -> str:
         with self.tx() as conn:
-            if conn.execute("SELECT 1 FROM folders WHERE id = ?", (job["folder_id"],)).fetchone() is None:
-                raise FolderMissing(job["folder_id"])
-            conn.execute(
-                """INSERT INTO jobs (id, folder_id, name, size, megapixels, weight, ext, status, created_at, client_upload_id)
-                   VALUES (:id, :folder_id, :name, :size, :megapixels, :weight, :ext, 'queued', :created_at, :client_upload_id)""",
-                {"client_upload_id": None, **job},
-            )
+            if job.get("operation_id"):
+                found = conn.execute("SELECT id, fingerprint FROM jobs WHERE operation_id=?",
+                                     (job["operation_id"],)).fetchone()
+                if found:
+                    if found["fingerprint"] != job.get("fingerprint"):
+                        raise OperationConflict
+                    return found["id"]
+            for entry in ([parent, job] if parent else [job]):
+                if conn.execute("SELECT 1 FROM folders WHERE id=?", (entry["folder_id"],)).fetchone() is None:
+                    raise FolderMissing
+                values = {"client_upload_id": None, "operation_id": None, "fingerprint": None,
+                          "kind": "clean", "depends_on": None, **entry}
+                values["params"] = json.dumps(entry.get("params", {}), ensure_ascii=False)
+                conn.execute("""INSERT INTO jobs
+                    (id,folder_id,name,size,megapixels,weight,ext,status,created_at,client_upload_id,
+                     kind,params,depends_on,operation_id,fingerprint)
+                    VALUES (:id,:folder_id,:name,:size,:megapixels,:weight,:ext,'queued',:created_at,
+                            :client_upload_id,:kind,:params,:depends_on,:operation_id,:fingerprint)""", values)
+        return job["id"]
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
@@ -244,7 +356,7 @@ class Database:
     def update_job(self, job_id: str, **fields: Any) -> None:
         cols = ", ".join(f"{k} = :{k}" for k in fields)
         with self.tx() as conn:
-            conn.execute(f"UPDATE jobs SET {cols} WHERE id = :id", {**fields, "id": job_id})
+            conn.execute(f"UPDATE jobs SET revision=revision+1, {cols} WHERE id = :id", {**fields, "id": job_id})
 
     def delete_job(self, job_id: str) -> None:
         with self.tx() as conn:
@@ -281,15 +393,38 @@ class Database:
             return [r[0] for r in conn.execute(
                 f"SELECT id FROM jobs WHERE status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)]
 
+    def sweep_keep_ids(self, job_id: str | None = None) -> list[str]:
+        query = """SELECT id FROM jobs
+                   WHERE (status IN ('queued','processing','uploading') OR (status='error' AND retry_until > ?))"""
+        args = (time.time(),)
+        if job_id is not None:
+            query += " AND id=?"
+            args += (job_id,)
+        with self.connect() as conn:
+            return [r[0] for r in conn.execute(query, args)]
+
     def finish_job(self, job_id: str, item: dict[str, Any]) -> None:
         """Insert the item and mark its job done in one transaction: never an item without a done job, or the reverse."""
+        self.finish_items(job_id, [item])
+
+    def finish_items(self, job_id: str, items: list[dict[str, Any]]) -> None:
         with self.tx() as conn:
-            conn.execute(
-                """INSERT INTO items (id, folder_id, name, s3_key, thumb_key, size, width, height, signals, created_at)
-                   VALUES (:id, :folder_id, :name, :s3_key, :thumb_key, :size, :width, :height, :signals, :created_at)""",
-                {**item, "signals": json.dumps(item["signals"], ensure_ascii=False)},
-            )
-            conn.execute("UPDATE jobs SET status = 'done', item_id = ?, finished_at = ? WHERE id = ?", (item["id"], now(), job_id))
+            for item in items:
+                self._write_item(conn, item)
+            conn.execute("""UPDATE jobs SET status='done', item_id=?, finished_at=?, pending_keys=NULL,
+                            progress=100, stage='done', revision=revision+1 WHERE id=?""",
+                         (items[0]["id"], now(), job_id))
+            # Completed rows should not retain input metadata, paths or source URLs.
+            conn.execute("UPDATE jobs SET params='{}' WHERE id=?", (job_id,))
+
+    def pending_uploads(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute("SELECT id,pending_keys FROM jobs WHERE pending_keys IS NOT NULL")]
+
+    def reserved_bytes(self) -> int:
+        with self.connect() as conn:
+            return conn.execute("""SELECT COALESCE(SUM(json_extract(params,'$.reserve')),0) FROM jobs
+                                WHERE status IN ('queued','processing','uploading')""").fetchone()[0]
 
     def fail_active_jobs(self, message: str) -> int:
         with self.tx() as conn:
@@ -297,6 +432,9 @@ class Database:
                 f"UPDATE jobs SET status = 'error', error = ?, finished_at = ? WHERE status IN ({','.join('?' * len(ACTIVE))})",
                 (message, now(), *ACTIVE),
             )
+            # Startup clears every scratch file, including retry sources from failed link imports.
+            conn.execute("""UPDATE jobs SET retry_until=NULL, error=?, error_code='restart', revision=revision+1
+                            WHERE retry_until IS NOT NULL""", (message,))
             return cur.rowcount
 
 

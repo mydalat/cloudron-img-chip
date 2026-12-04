@@ -42,6 +42,16 @@ def _float(name: str, default: float) -> float:
     return _number(name, default, float)
 
 
+def _preset() -> str:
+    preset = os.getenv("VIDEO_PRESET", "fast").strip()
+    return preset if preset in {"veryfast", "faster", "fast", "medium", "slow"} else "fast"
+
+
+def _bitrate() -> str:
+    bitrate = os.getenv("AUDIO_BITRATE", "256k").strip()
+    return bitrate if bitrate in {"128k", "160k", "192k", "224k", "256k", "320k"} else "256k"
+
+
 @dataclass(frozen=True)
 class Settings:
     s3_endpoint: str = ""
@@ -51,6 +61,18 @@ class Settings:
     s3_access_key: str = field(default="", repr=False)
     s3_secret_key: str = field(default="", repr=False)
     max_upload_mb: int = 30
+    music_folder_name: str = "music"
+    max_video_mb: int = 300
+    max_audio_mb: int = 100
+    max_video_s: float = 180
+    max_audio_s: float = 600
+    video_timeout_s: float = 0
+    video_crf: int = 17
+    video_preset: str = "fast"
+    audio_bitrate: str = "256k"
+    quality_min_ssim: float = 0.98
+    retry_keep_min: float = 30
+    ytdlp_enabled: bool = True
     min_free_disk_gb: float = 3.0
     base_mb: int = 512
     slot_mb: int = 768
@@ -78,6 +100,14 @@ class Settings:
             s3_access_key=os.environ.get("S3_ACCESS_KEY", "").strip(),
             s3_secret_key=os.environ.get("S3_SECRET_KEY", "").strip(),
             max_upload_mb=_int("MAX_UPLOAD_MB", 30),
+            music_folder_name=os.getenv("MUSIC_FOLDER_NAME", "").strip()[:120] or "music",
+            max_video_mb=_int("MAX_VIDEO_MB", 300), max_audio_mb=_int("MAX_AUDIO_MB", 100),
+            max_video_s=_float("MAX_VIDEO_S", 180), max_audio_s=_float("MAX_AUDIO_S", 600),
+            video_timeout_s=_float("VIDEO_TIMEOUT_S", 0), video_crf=min(18, _int("VIDEO_CRF", 17)),
+            video_preset=_preset(),
+            audio_bitrate=_bitrate(), quality_min_ssim=min(1, _float("QUALITY_MIN_SSIM", 0.98)),
+            retry_keep_min=_float("RETRY_KEEP_MIN", 30),
+            ytdlp_enabled=os.getenv("YTDLP_ENABLED", "1").lower().strip() not in {"0","false","no","off"},
             min_free_disk_gb=_float("MIN_FREE_DISK_GB", 3.0),
             base_mb=_int("BASE_MB", 512),
             slot_mb=_int("SLOT_MB", 768),

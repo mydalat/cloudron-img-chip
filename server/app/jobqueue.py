@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import shutil
+import time
 import weakref
 from collections.abc import Callable
 from concurrent.futures import Executor, ProcessPoolExecutor
@@ -24,7 +26,9 @@ from pathlib import Path
 from typing import Any
 
 from . import processor
-from .db import Database, new_id, now
+from .config import Settings
+from .db import Database, MusicConflict, new_id, now
+from .storage import CONTENT_TYPES
 from .events import Broker
 from .views import item_view, job_view
 
@@ -34,7 +38,7 @@ MSG_FAILED = "Xử lý ảnh lỗi, vui lòng tải lại ảnh."
 MSG_BROKEN = "Tiến trình xử lý bị dừng (thường do thiếu RAM), vui lòng tải lại ảnh."
 MSG_UPLOAD = "Không lưu được ảnh lên kho S3, vui lòng tải lại ảnh."
 MSG_TIMEOUT = "Ảnh quá thời gian xử lý, vui lòng tải lại ảnh."
-CONTENT_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+
 
 
 def default_executor(slots: int, threads: int) -> ProcessPoolExecutor:
@@ -79,12 +83,16 @@ class JobQueue:
         upload_delays: tuple[float, ...] = (1.0, 3.0, 9.0),
         on_status: Callable[[], None] | None = None,
         job_timeout: float = 300.0,
+        settings: Settings | None = None, threads: int = 1,
     ) -> None:
         self.db, self.broker, self.tmp_dir, self.slots = db, broker, tmp_dir, slots
         self.storage_factory, self.executor_factory, self.process_fn = storage_factory, executor_factory, process_fn
         self.upload_delays = upload_delays
         self.on_status = on_status or (lambda: None)
         self.job_timeout = job_timeout
+        self.settings = settings or Settings()
+        self.threads = threads
+        self.retry_timers: dict[str, asyncio.TimerHandle] = {}
         self.executor = executor_factory()
         # Pools killed because one of their jobs ran out of time. Held weakly on the pool objects themselves: an id() can be
         # reused by a new pool, which would then be mistaken for a killed one and never replaced when it breaks.
@@ -97,11 +105,15 @@ class JobQueue:
         return self.tmp_dir / job_id
 
     # public
-    async def submit(self, job: dict[str, Any]) -> dict[str, Any]:
+    async def submit(self, job: dict[str, Any], parent: dict[str, Any] | None = None) -> dict[str, Any]:
         """Register an uploaded job (its source file already in job_dir) and start what fits."""
-        self.db.insert_job(job)
+        job_id = self.db.register_jobs(job, parent)
+        if job_id != job["id"]:
+            shutil.rmtree(self.job_dir(job["id"]), ignore_errors=True)
+            if parent:
+                shutil.rmtree(self.job_dir(parent["id"]), ignore_errors=True)
         await self.kick()
-        view = self.view(job["id"])
+        view = self.view(job_id)
         assert view is not None
         if view["status"] == "queued":  # kick() announces the jobs it starts; a job that waits is announced here
             self.broker.publish("job", view)
@@ -121,6 +133,23 @@ class JobQueue:
         async with self._lock:
             started = []
             for job in self.db.queued_jobs():
+                if job.get("depends_on"):
+                    parent = self.db.get_job(job["depends_on"])
+                    if parent and parent["status"] in {"queued", "processing", "uploading"}:
+                        if job["stage"] != "waiting_music":
+                            self.db.update_job(job["id"], stage="waiting_music")
+                            self._publish_job(job["id"])
+                        continue
+                    if not parent or parent["status"] != "done":
+                        params = json.loads(job["params"])
+                        code = (parent or {}).get("error_code") or "music_item_not_found"
+                        keep = bool(params.get("link_dependency") and code == "music_link_unavailable")
+                        self._dependency_failed(job, keep, code, (parent or {}).get("error"))
+                        continue
+                    params = json.loads(job["params"])
+                    params["music_item_id"] = parent["item_id"]
+                    job["params"] = json.dumps(params)
+                    self.db.update_job(job["id"], depends_on=None, params=job["params"])
                 if job["weight"] > self.slots - self.busy:
                     break
                 self.busy += job["weight"]
@@ -132,7 +161,31 @@ class JobQueue:
             if started:
                 self.on_status()
 
+    def _dependency_failed(self, job: dict, keep: bool, code: str, message: str | None) -> None:
+        jid = job["id"]
+        if keep:
+            seconds = self.settings.retry_keep_min * 60
+            self.db.update_job(jid, retry_until=time.time() + seconds)
+            self.retry_timers[jid] = asyncio.get_running_loop().call_later(seconds, self.expire_retry, jid)
+        else:
+            shutil.rmtree(self.job_dir(jid), ignore_errors=True)
+        self._fail(jid, message or "Không lấy được nhạc. Hãy chọn lại nguồn nhạc.", code)
+
+    def expire_retry(self, jid: str) -> None:
+        timer = self.retry_timers.pop(jid, None)
+        if timer:
+            timer.cancel()
+        job = self.db.get_job(jid)
+        if job is None or job["status"] == "error":
+            shutil.rmtree(self.job_dir(jid), ignore_errors=True)
+            if job:
+                self.db.update_job(jid, retry_until=None)
+                self._publish_job(jid)
+
     async def close(self) -> None:
+        for timer in self.retry_timers.values():
+            timer.cancel()
+        self.retry_timers.clear()
         for task in list(self.running.values()):
             task.cancel()
         await asyncio.gather(*self.running.values(), return_exceptions=True)
@@ -187,6 +240,9 @@ class JobQueue:
         source = work / f"source.{job['ext']}"
         requeued = False
         try:
+            if job.get("kind", "clean") != "clean":
+                await self._run_media(job, source, work)
+                return
             result = await self._process(job, source, work)
             self.db.update_job(job_id, status="uploading")
             self._publish_job(job_id)
@@ -202,12 +258,19 @@ class JobQueue:
             self.db.update_job(job_id, status="queued", started_at=None)
             self._publish_job(job_id)
             log.info("job %s requeued: %s", job_id, why)
+        except MusicConflict:
+            self._fail(job_id, "Tên thư mục nhạc đang dùng cho ảnh. Hãy đổi MUSIC_FOLDER_NAME.", "music_folder_conflict")
+        except TimeoutError:
+            self._fail(job_id, "Xử lý media quá thời gian cho phép.", "media_timeout")
         except processor.ProcessingError as exc:
             self._fail(job_id, str(exc), "processing")
         except _UploadFailed:
             self._fail(job_id, MSG_UPLOAD, "upload")
         except Exception as exc:  # noqa: BLE001 - any library failure becomes a job error, never a crash
-            self._fail(job_id, MSG_FAILED, type(exc).__name__)
+            if hasattr(exc, "code") and hasattr(exc, "message"):
+                self._fail(job_id, exc.message, exc.code)
+            else:
+                self._fail(job_id, "Xử lý tệp lỗi, vui lòng tải lại.", type(exc).__name__)
         finally:
             if not requeued:
                 shutil.rmtree(work, ignore_errors=True)
@@ -217,19 +280,152 @@ class JobQueue:
                 await self.kick()
                 self.on_status()
 
+    async def _run_media(self, job: dict, source: Path, work: Path) -> None:
+        from . import media_processor as media
+
+        params = json.loads(job["params"])
+        jid = job["id"]
+        last = [0.0, "", -1]
+
+        def progress(stage: str, percent: float | None = None) -> None:
+            value = min(99, max(last[2], 0, int(percent or 0)))
+            stamp = time.monotonic()
+            if stage != last[1] or (stamp - last[0] >= 1 and value != last[2]):
+                self.db.update_job(jid, stage=stage, progress=value)
+                self._publish_job(jid)
+                last[:] = [stamp, stage, value]
+
+        if params.get("source_url"):
+            from .music_links import download
+            progress("downloading")
+            source, title = await download(params["source_url"], work)
+            job["name"] = _music_name(title)
+            info = await media.probe(source)
+        else:
+            info = params["info"]
+        duration = info["duration"]
+        extract = job["kind"] == "extract"
+        limit = self.settings.max_video_s if info["media"] == "video" else self.settings.max_audio_s
+        if duration > limit:
+            raise media.MediaError("video_too_long" if info["media"] == "video" else "audio_too_long",
+                                   "Tệp vượt thời lượng cho phép.")
+        threads = max(1, self.threads * job["weight"])
+        seconds_per_second = 2.0
+        if not extract and not media.can_copy(info):
+            megapixels = info["width"] * info["height"] / 1_000_000
+            fps = float(media.ratio(info["fps"]))
+            # Include the second tone map for the full-length SSIM reference.
+            seconds_per_second = max(2.0, megapixels * fps / 25 * (4 if info.get("hdr") else 2))
+            if megapixels > 2.1:
+                # Large videos acquire every slot. Release RAM retained by idle image workers.
+                stop_executor(self.executor)
+                self.executor = self.executor_factory()
+                threads = 1
+        deadline = self.settings.video_timeout_s or 60 + seconds_per_second * duration
+        async with asyncio.timeout(deadline):
+            music = None
+            if not extract:
+                rows = self.db.get_items([params["music_item_id"]])
+                if not rows or rows[0]["media"] != "audio":
+                    raise media.MediaError("music_item_not_found", "Bài nhạc không còn trong thư viện.")
+                if params["music_start_s"] >= rows[0]["duration"]:
+                    raise media.MediaError("invalid", "Điểm bắt đầu phải nằm trong bài nhạc.")
+                music = work / "selected.m4a"
+                await self._read_music(rows[0], music)
+            progress("extracting" if extract else "measuring")
+            results = await media.render(source, work, info, music, params, self.settings,
+                                         threads, progress)
+        self.db.update_job(jid, status="uploading", stage="uploading", progress=99)
+        self._publish_job(jid)
+        items, files = [], []
+        storage = self.storage_factory()
+        for index, result in enumerate(results):
+            audio = result["media"] == "audio"
+            folder = (self.db.music_folder(self.settings.music_folder_name) if audio
+                      else self.db.get_folder(job["folder_id"]))
+            if not folder:
+                raise media.MediaError("not_found", "Thư mục đích không còn.")
+            item_id = new_id("i")
+            title = job["name"]
+            if audio and not params.get("source_url"):
+                title = _music_name(info.get("title") or info.get("format", {}).get("tags", {}).get("title", ""))
+            name = _rename_ext(title, result["ext"])
+            key = storage.image_key(folder["id"], item_id, result["ext"])
+            thumb = storage.thumb_key(folder["id"], item_id)
+            provenance = params.get("source", "upload")
+            if audio and info["media"] == "video" and provenance == "upload":
+                provenance = "video"
+            item = dict(result, id=item_id, name=name, folder_id=folder["id"], s3_key=key, thumb_key=thumb,
+                        source=provenance, source_url=params.get("source_url"), source_note=params.get("source_note"),
+                        created_at=job["created_at"], job_id=jid if index == 0 else None)
+            items.append(item)
+            files.extend([(result["path"], key, CONTENT_TYPES[result["ext"]], name, folder["name"]),
+                          (result["thumb"], thumb, "image/webp", name, folder["name"])])
+        keys = [entry[1] for entry in files]
+        self.db.update_job(jid, pending_keys=json.dumps(keys))
+
+        def put() -> None:
+            for path, key, mime, name, folder_name in files:
+                storage.put_file(Path(path), key, mime, name, folder_name)
+
+        try:
+            for delay in (*self.upload_delays, None):
+                transfer = asyncio.create_task(asyncio.to_thread(put))
+                try:
+                    await asyncio.shield(transfer)
+                    break
+                except asyncio.CancelledError:
+                    with contextlib.suppress(Exception):
+                        await transfer
+                    raise
+                except Exception:
+                    if delay is None:
+                        raise _UploadFailed from None
+                    await asyncio.sleep(delay)
+            self.db.finish_items(jid, items)
+        except BaseException:
+            if await asyncio.to_thread(self._forget, storage, keys):
+                self.db.update_job(jid, pending_keys=None)
+            raise
+        for item in items:
+            self.broker.publish("item", item_view(item))
+        self._publish_job(jid)
+
+    async def _read_music(self, item: dict, dest: Path) -> None:
+        def fetch() -> None:
+            with contextlib.closing(self.storage_factory().open(item["s3_key"])) as body, dest.open("wb") as out:
+                count = 0
+                for chunk in body.iter_chunks(chunk_size=256 * 1024):
+                    count += len(chunk)
+                    if count > item["size"]:
+                        raise ValueError("stored audio size changed")
+                    out.write(chunk)
+                if count != item["size"]:
+                    raise ValueError("incomplete music")
+        task = asyncio.create_task(asyncio.to_thread(fetch))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await task
+            raise
+
     def _fail(self, job_id: str, message: str, code: str) -> None:
         log.warning("job %s failed: %s", job_id, code)
-        self.db.update_job(job_id, status="error", error=message, finished_at=now())
+        self.db.update_job(job_id, status="error", error=message, error_code=code, finished_at=now())
         self._publish_job(job_id)
 
     @staticmethod
-    def _forget(storage: Any, keys: list[str]) -> None:
+    def _forget(storage: Any, keys: list[str]) -> bool:
         """Best-effort removal of objects uploaded for a job that did not finish."""
+        removed = True
         for key in keys:
             try:
                 storage.delete(key)
             except Exception as exc:  # noqa: BLE001
+                removed = False
                 log.warning("orphan object not removed: %s", type(exc).__name__)
+        return removed
 
     async def _upload(self, job: dict[str, Any], result: processor.Result) -> dict[str, Any]:
         folder = self.db.get_folder(job["folder_id"])
@@ -284,3 +480,11 @@ def _rename_ext(name: str, ext: str) -> str:
     if not dot:
         return f"{name}.{ext}"
     return name if old.lower() == ext or (old.lower() in {"jpg", "jpeg"} and ext in {"jpg", "jpeg"}) else f"{stem}.{ext}"
+
+
+def _music_name(title: str) -> str:
+    from datetime import UTC, datetime
+    import re
+
+    cleaned = re.sub(r"[\x00-\x1f\x7f/\\]", " ", str(title or "")).strip()[:110]
+    return (cleaned or datetime.now(UTC).strftime("nhac-%y%m%d-%H%M")) + ".m4a"
