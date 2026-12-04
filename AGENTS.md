@@ -11,7 +11,7 @@ nội bộ nào được vào repo, image, CI hay log.
 
 | Đường dẫn | Việc |
 |---|---|
-| `server/app/` | FastAPI: API `/api/*`, SSE, hàng chờ (`jobqueue.py`), xử lý ảnh trong tiến trình con (`processor.py`), S3 (`storage.py`), SQLite (`db.py`), nhận tải lên theo luồng (`uploads.py`), dọn tạm (`housekeeping.py`), link Google Drive công khai (`gdrive.py`) |
+| `server/app/` | FastAPI: API `/api/*`, SSE, hàng chờ (`jobqueue.py`), xử lý ảnh trong tiến trình con (`processor.py`), S3 (`storage.py`), SQLite (`db.py`), nhận tải lên theo luồng (`uploads.py`), dọn tạm (`housekeeping.py`), Google Drive: link công khai bằng API key và Shared Drive bằng service account `GDRIVE_SA_JSON_B64` (`gdrive.py`) |
 | `server/requirements.lock`, `requirements-dev.lock` | Phụ thuộc ghim đủ (image cài bằng `--no-deps`); bản dev thêm pytest và moto |
 | `server/dev.sh` | Chạy API cục bộ với S3 giả (moto), xem mục Phát triển |
 | `server/tools/bench.py` | Đo thời gian và RSS đỉnh mỗi ảnh để chỉnh `BASE_MB`/`SLOT_MB` |
@@ -41,7 +41,7 @@ nội bộ nào được vào repo, image, CI hay log.
 - `server/dev.sh`: API ở `127.0.0.1:${API_PORT:-8000}`, moto S3 ở `127.0.0.1:${S3_PORT:-9000}`, Origin `${ORIGIN:-http://localhost:5173}`
   (Vite proxy `/api` sang API). Lần đầu tự tạo `.venv`. Trạng thái nằm ở `.dev-<API_PORT>/` và được làm mới mỗi lần chạy; stack ở cổng khác
   không bị đụng. Cổng bận thì script dừng, không tự đổi cổng.
-- `DEV_FAKE_DRIVE=1 server/dev.sh`: Google Drive giả (không mạng, không key) để thử hộp «Từ Google Drive»; link mẫu ghi trong
+- `DEV_FAKE_DRIVE=1 server/dev.sh`: Google Drive giả (không mạng, không key thật; tab «Shared Drive» có hai drive giả với key sinh lúc chạy) để thử hộp «Từ Google Drive»; link mẫu ghi trong
   `server/tools/dev_drive.py`.
 - `S3_OFF=1 server/dev.sh`: không có S3, để thử màn «Chưa cấu hình S3». `DEV_RELOAD=1`: tự khởi động lại khi `server/app` đổi (mặc định
   tắt; tắt máy chủ luôn giới hạn 3 giây).
