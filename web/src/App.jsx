@@ -4,6 +4,8 @@ import { ready, request, upload } from './api.js';
 import { mediaAccept, mediaInfo, progressPercent, splitMediaBatch } from './media.js';
 import { MusicForm } from './music-form.jsx';
 import { DriveForm } from './drive-form.jsx';
+import { DriveExportForm } from './drive-export-form.jsx';
+import { exportBody, exportKinds } from './drive-export.js';
 import { Segmented } from './segmented.jsx';
 import { MediaPlayer } from './media-player.jsx';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
@@ -92,6 +94,8 @@ export default function App() {
   currentDialog.current = dialog;
   const closeMusic = () => setMusicDialogs(prev => prev.filter(entry => entry.key !== dialog?.key));
   const [driveFolder, setDriveFolder] = useState(null);
+  // «Lên Drive»: { items: ids, folderIds: ids, count, kinds } of the files going up, while its dialog is open.
+  const [driveExport, setDriveExport] = useState(null);
   const [toasts, setToasts] = useState([]);
   const toast = useCallback((text, face = 'happy') => {
     const id = uid();
@@ -411,7 +415,25 @@ export default function App() {
     }
   }
 
+  // Up to a Shared Drive: each file becomes a job of the queue (beside processing); the dialog closes once they are in.
+  async function sendToDrive(place) {
+    const { items = [], folderIds = [] } = driveExport;
+    const { jobs: queued } = await request('drive/exports', 'POST', exportBody({ place, items, folderIds }));
+    for (const job of queued) library.accept(job);
+    setDriveExport(null);
+    toast('Đã nhận ' + queued.length + ' tệp lên Drive');
+    refresh();
+  }
+  const canExport = Boolean(status?.gdrive_sa_enabled && status?.s3_configured);
+  const exportFiles = canExport ? items => setDriveExport({ items: items.map(it => it.id), count: items.length, kinds: exportKinds(items) }) : null;
+  const exportFolders = canExport ? chosen => setDriveExport({ folderIds: chosen.map(f => f.id),
+    count: chosen.reduce((n, f) => n + (f.item_count || 0), 0), kinds: null }) : null;
+
   const retry = (job, files) => {
+    if (job.kind === 'drive_up') {
+      request('jobs/' + encodeURIComponent(job.id) + '/retry', 'POST', {}).then(library.accept, report);
+      return;
+    }
     if (files) chooseFiles(job.folder_id, files, job);
     else setMusicDialogs(prev => [...prev, { key: uid(), mode: 'retry', folderId: job.folder_id, failedJob: job }]);
   };
@@ -441,7 +463,8 @@ export default function App() {
             <QueueView jobs={jobs} folders={folders} musicFolderId={status?.music_folder_id} onRetry={retry} onClear={dismiss} />
           ) : openFolder ? (
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
-              loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
+              loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} onExport={exportFiles}
+              jobs={jobs.filter(j => j.folder_id === openId && j.kind !== 'drive_up')}
               onBack={() => setOpenId(null)} onUpload={files => chooseFiles(openId, files)}
               onDrive={(status?.gdrive_enabled || status?.gdrive_sa_enabled) && status?.s3_configured ? () => setDriveFolder(openId) : null}
               isMusic={openId === status?.music_folder_id} onLink={openId === status?.music_folder_id && status?.ytdlp_enabled
@@ -449,7 +472,7 @@ export default function App() {
               onDeleteFolder={() => deleteFolders([openFolder.id])} folderDeleting={deletingIds.has(openFolder.id)} />
           ) : (
             <FoldersView booting={booting} folders={folders} jobs={jobs} onOpen={setOpenId} onCreate={createFolder} usedFaces={folders.map((f) => f.face)}
-              onDelete={deleteFolders} deleting={deletingIds} />
+              onDelete={deleteFolders} deleting={deletingIds} onExport={exportFolders} />
           )}
           </div>
         </main>
@@ -462,6 +485,11 @@ export default function App() {
       </Overlay>)}
       {driveFolder && !dialog && toBody(<Overlay key={'drive-' + driveFolder} className="music-overlay" label="Tải từ Google Drive" onCancel={() => setDriveFolder(null)}>
         <DriveForm linkEnabled={!!status?.gdrive_enabled} sharedEnabled={!!status?.gdrive_sa_enabled} folderId={driveFolder} folderName={folders.find(f => f.id === driveFolder)?.name || ''} onChoose={chooseDrive} onCancel={() => setDriveFolder(null)} />
+      </Overlay>)}
+      {driveExport && !dialog && toBody(<Overlay key="drive-export" className="music-overlay" label="Đưa lên Google Drive" onCancel={() => setDriveExport(null)}>
+        <DriveExportForm count={driveExport.count} kinds={driveExport.kinds} max={status?.gdrive_max_files || Infinity}
+          hasDefaults={Boolean(status?.gdrive_upload_default_image || status?.gdrive_upload_default_video)}
+          onSend={sendToDrive} onCancel={() => setDriveExport(null)} />
       </Overlay>)}
       <Toasts toasts={toasts} />
     </div>
@@ -506,7 +534,7 @@ function CheckAll({ total, chosen, onChange, disabled }) {
   );
 }
 
-function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDelete, deleting }) {
+function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDelete, deleting, onExport }) {
   const [creating, setCreating] = useState(false);
   // Choosing folders to delete: the same pattern as choosing images (ticks on cards, select all, the bar at the bottom).
   // While a delete runs the choice is frozen (selectionReducer), and selection mode ends with the answer.
@@ -555,7 +583,7 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
           ? Array.from({ length: 3 }, (_, i) => <div key={i} className="folder-card skel" style={{ '--i': i }}><div className="skel-tile shimmer" /><div className="skel-line shimmer" /><div className="skel-line short shimmer" /></div>)
           : folders.map((f, i) => {
               const going = deleting.has(f.id);
-              const busy = going || jobs.some((j) => j.folder_id === f.id && ['queued', 'uploading', 'processing'].includes(j.status));
+              const busy = going || jobs.some((j) => j.folder_id === f.id && j.kind !== 'drive_up' && ['queued', 'uploading', 'processing'].includes(j.status));
               return (
                 <button key={f.id} className={'folder-card press enter' + (sel.has(f.id) ? ' checked' : '') + (going ? ' deleting' : '')} style={{ '--i': Math.min(i, 8) }}
                   onClick={() => (selecting ? select({ type: 'toggle', id: f.id }) : onOpen(f.id))} aria-pressed={selecting ? sel.has(f.id) : undefined}
@@ -578,6 +606,8 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
         onFocus={(e) => { if (!barShown) e.target.blur(); }}>
         <span>{working ? <>Đang xoá <b>{left}</b> thư mục…</> : <><b>{sel.size}</b> thư mục đã chọn</>}</span>
         <div className="bulk-actions">
+          {onExport && <button className="btn primary press" aria-label="Lên Drive" onClick={() => onExport(chosen)} disabled={working || !chosen.length}
+            tabIndex={barShown ? undefined : -1}><DriveIcon /> <span className="hide-sm">Lên Drive</span></button>}
           <button className="btn danger press" aria-label={working ? 'Đang xoá' : 'Xoá'} onClick={() => setConfirm(true)} disabled={working}
             tabIndex={barShown ? undefined : -1}><TrashIcon /> <span className="hide-sm">{working ? 'Đang xoá…' : 'Xoá'}</span></button>
         </div>
@@ -628,7 +658,7 @@ function UploadButton({ className, wrapClassName = '', up, onDevice, onDrive, ch
   );
 }
 
-function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder, folderDeleting, isMusic, onLink, onDrive }) {
+function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder, folderDeleting, isMusic, onLink, onDrive, onExport }) {
   const [view, setView] = useState(() => localStorage.getItem('view') || 'grid');
   const [selecting, setSelecting] = useState(false);
   const [sel, setSel] = useState(() => new Set());
@@ -790,6 +820,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
         <div className="bulk-actions">
           <button className="btn primary press" aria-label={selected.length > 1 ? `Tải ZIP ${selected.length} tệp` : 'Tải về'} onClick={() => download(selected)}
             disabled={zipping}><DownloadIcon /> <span className="hide-sm">{selected.length > 1 ? 'Tải ZIP' : 'Tải về'}</span></button>
+          {onExport && <button className="btn press" aria-label="Lên Drive" onClick={() => onExport(selected)}><DriveIcon /> <span className="hide-sm">Lên Drive</span></button>}
           <button className="btn press" aria-label="Đổi tên" onClick={() => setModal({ type: 'rename', items: selected })}><EditIcon /> <span className="hide-sm">Đổi tên</span></button>
           <button className="btn danger press" aria-label="Xoá" onClick={() => setModal({ type: 'delete', items: selected })}><TrashIcon /> <span className="hide-sm">Xoá</span></button>
         </div>
@@ -797,6 +828,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
 
       {drag && toBody(<div className="drop-overlay"><img src={art('f-excited')} alt="" width="200" height="200" /><strong>Thả tệp vào «{folder.name}»</strong></div>)}
       {preview && toBody(<Preview item={preview} onClose={() => setPreview(null)} onDownload={() => download([preview])}
+        onExport={onExport && (() => onExport([preview]))}
         onRename={() => setModal({ type: 'rename', items: [preview] })} onDelete={() => setModal({ type: 'delete', items: [preview] })} />)}
       {modal?.type === 'delete' && toBody(<DeleteModal items={modal.items} onCancel={() => setModal(null)} onConfirm={() => remove(modal.items.map((i) => i.id))} />)}
       {modal?.type === 'delete-folder' && toBody(<DeleteModal label="Xoá thư mục" {...confirmText([{ ...folder, item_count: modal.count }])}
@@ -895,6 +927,12 @@ function ErrorActions({ job, isMusic, onRetry, onClear }) {
     const timer = setTimeout(() => setNow(Date.now()), cutoff - Date.now() + 1);
     return () => clearTimeout(timer);
   }, [cutoff]);
+  if (job.kind === 'drive_up') return (
+    <div className="retry-actions">
+      <button className="btn press" onClick={() => onRetry(job)}>Thử lại</button>
+      <button className="icon-btn danger press" aria-label="Xoá mục lỗi" onClick={() => onClear(job)}><TrashIcon /></button>
+    </div>
+  );
   return (
     <div className="retry-actions">
       {cutoff > now
@@ -908,6 +946,10 @@ function ErrorActions({ job, isMusic, onRetry, onClear }) {
 
 function jobLabel(job) {
   if (job.error) return job.error;
+  if (job.kind === 'drive_up') {
+    if (job.status === 'done') return job.stage === 'drive_exists' ? 'Đã có trên Drive, không gửi lại' : 'Đã lên Drive';
+    return job.status === 'queued' ? 'Đang chờ lên Drive' : 'Đang đưa lên Drive';
+  }
   const phases = {
     gdrive: 'Đang tải từ Google Drive', waiting_music: 'Đang chờ nhạc', downloading: 'Đang tải nhạc từ link', extracting: 'Đang tách tiếng', measuring: 'Đang đo âm lượng',
     encoding: 'Đang xuất video', checking: 'Đang kiểm chất lượng', uploading: 'Đang lưu lên S3',
@@ -1000,7 +1042,7 @@ function Overlay({ label, className = '', closing, onCancel, children }) {
   );
 }
 
-function Preview({ item, onClose, onDownload, onRename, onDelete }) {
+function Preview({ item, onClose, onDownload, onExport, onRename, onDelete }) {
   const [closing, exit] = useExit();
   const close = useCallback(() => exit(onClose), [exit, onClose]);
   const [provenance, setProvenance] = useState(null);
@@ -1027,6 +1069,7 @@ function Preview({ item, onClose, onDownload, onRename, onDelete }) {
             {provenance?.source_url && /^https:\/\//i.test(provenance.source_url) && <a href={provenance.source_url} target="_blank" rel="noopener noreferrer">Xem nguồn nhạc</a>}</div>
           <div className="bulk-actions">
             <button className="btn primary press" onClick={onDownload}><DownloadIcon /> Tải về</button>
+            {onExport && <button className="btn press" aria-label="Lên Drive" onClick={onExport}><DriveIcon /> <span className="hide-sm">Lên Drive</span></button>}
             <button className="icon-btn press" onClick={onRename} aria-label="Đổi tên"><EditIcon /></button>
             <button className="icon-btn danger press" onClick={onDelete} aria-label="Xoá"><TrashIcon /></button>
             <button className="icon-btn press" onClick={close} aria-label="Đóng"><CloseIcon /></button>

@@ -87,6 +87,7 @@ class JobQueue:
         job_timeout: float = 300.0,
         settings: Settings | None = None, threads: int = 1,
         fetch_fn: Callable[..., Any] | None = None,
+        export_fn: Callable[..., Any] | None = None,
     ) -> None:
         self.db, self.broker, self.tmp_dir, self.slots = db, broker, tmp_dir, slots
         self.storage_factory, self.executor_factory, self.process_fn = storage_factory, executor_factory, process_fn
@@ -105,6 +106,10 @@ class JobQueue:
         # file and returns the columns that turn the row into an ordinary job, which then waits in the queue again.
         self.fetch_fn = fetch_fn
         self.fetching = 0
+        # Files going up to a Shared Drive also run beside processing: export_fn(job, progress) reads the stored file
+        # from S3 and sends it; it returns {"exists": bool} (True: the same file was already there, nothing sent).
+        self.export_fn = export_fn
+        self.exporting = 0
         self.running: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
 
@@ -149,6 +154,14 @@ class JobQueue:
             started = []
             blocked = False  # the head does not fit: later jobs wait (FIFO), but Drive downloads may still start
             for job in self.db.queued_jobs():
+                if job.get("kind") == "drive_up":
+                    if self.export_fn and self.exporting < max(1, self.settings.gdrive_upload_concurrency):
+                        self.exporting += 1
+                        self.db.update_job(job["id"], status="processing", stage="drive_up", progress=0, started_at=now(),
+                                           error=None, error_code=None)
+                        self.running[job["id"]] = asyncio.create_task(self._run_export(job))
+                        started.append(job["id"])
+                    continue
                 if job.get("kind") == "gdrive":
                     if self.fetch_fn and self.fetching < GDRIVE_PARALLEL:
                         self.fetching += 1
@@ -338,6 +351,40 @@ class JobQueue:
                 shutil.rmtree(work, ignore_errors=True)
             self.running.pop(job_id, None)
             self.fetching -= 1
+            if not asyncio.current_task().cancelling():  # type: ignore[union-attr]
+                await self.kick()
+                self.on_status()
+
+    async def _run_export(self, job: dict[str, Any]) -> None:
+        job_id = job["id"]
+        last = [0.0, -1]
+
+        def progress(percent: float) -> None:
+            value = min(99, max(0, int(percent)))
+            stamp = time.monotonic()
+            if value != last[1] and stamp - last[0] >= 1:
+                self.db.update_job(job_id, progress=value)
+                self._publish_job(job_id)
+                last[:] = [stamp, value]
+
+        try:
+            result = await self.export_fn(job, progress)
+            # Done rows keep no parameters (session, Drive ids); the stage tells whether the file was already there.
+            self.db.update_job(job_id, status="done", stage="drive_exists" if result.get("exists") else "done",
+                               progress=100, finished_at=now(), params="{}")
+            self._publish_job(job_id)
+            log.info("job %s: %s", job_id, "already on Drive" if result.get("exists") else "sent to Drive")
+        except asyncio.CancelledError:
+            raise  # the app is stopping: the row stays active and is queued again at start-up
+        except Exception as exc:  # noqa: BLE001 - a failed file fails alone, never the batch
+            if hasattr(exc, "code") and hasattr(exc, "message"):
+                self._fail(job_id, exc.message, exc.code)
+            else:
+                log.warning("job %s: Drive upload failed: %s", job_id, type(exc).__name__)
+                self._fail(job_id, "Không đưa được tệp lên Google Drive, thử lại sau.", "gdrive_up_failed")
+        finally:
+            self.running.pop(job_id, None)
+            self.exporting -= 1
             if not asyncio.current_task().cancelling():  # type: ignore[union-attr]
                 await self.kick()
                 self.on_status()

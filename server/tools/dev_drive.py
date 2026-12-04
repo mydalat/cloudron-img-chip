@@ -9,6 +9,11 @@ Links that work in the dialog:
 
 The «Shared Drive» tab browses two fake Shared Drives through a service account whose key is generated at start-up
 (never a real key): folders, a long folder that loads page by page, thumbnails, a Google Doc and a file no longer shared.
+
+«Lên Drive» writes into the same fake drives (kept in memory until the server stops). Default folders: «Ảnh đã xử lý»
+in Drive mẫu A for images, «Video đã xử lý» in Drive mẫu B for videos and music; DEV_DRIVE_NO_DEFAULTS=1 starts without
+them. «Drive chỉ xem» answers uploads with the viewer-role error, and every upload goes in slow 256 KiB chunks so the
+queue shows progress; the first chunk of every third upload fails once and is resumed.
 """
 
 import base64
@@ -18,6 +23,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -103,4 +109,30 @@ def transport(url, headers, watch=None, body=None):
     return drive(url, headers, watch)
 
 
-app = main.create_app(gdrive_transport=transport)
+A_READONLY = "0AdevSampleDrvRO"
+shared.add_drive(A_READONLY, "Drive chỉ xem")
+shared.readonly.add(A_READONLY)
+shared.add("devSharedViewOnly", "Thư mục chỉ xem", FOLDER, drive=A_READONLY)
+shared.add("devUploadImages", "Ảnh đã xử lý", FOLDER, drive=A)
+shared.add("devUploadVideos", "Video đã xử lý", FOLDER, drive=B)
+if os.environ.get("DEV_DRIVE_NO_DEFAULTS") != "1":
+    os.environ.setdefault("GDRIVE_UPLOAD_IMAGE_FOLDER_ID", "devUploadImages")
+    os.environ.setdefault("GDRIVE_UPLOAD_VIDEO_FOLDER_ID", "devUploadVideos")
+gdrive.UPLOAD_CHUNK = 256 * 1024
+gdrive.UPLOAD_BACKOFF = (0.5, 1.0, 2.0)
+_started = [0]
+
+
+def slow_writes(url, headers, watch=None, body=None, method=None):
+    if method == "PUT" and not headers.get("Content-Range", "").startswith("bytes */"):
+        time.sleep(0.4)
+        if headers.get("Content-Range", "").startswith("bytes 0-"):
+            _started[0] += 1
+            if _started[0] % 3 == 0:
+                shared.chunk_faults.append(503)
+    if method:
+        return shared(url, headers, watch, body, method)
+    return transport(url, headers, watch, body)
+
+
+app = main.create_app(gdrive_transport=slow_writes)

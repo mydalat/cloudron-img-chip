@@ -1,16 +1,21 @@
 """Google Drive through the official Drive API v3: public links (API key) and Shared Drives (service account).
 
 Only www.googleapis.com is called with the API key, which travels in the X-Goog-Api-Key header and never in a URL. A
-service account signs a JWT (RS256, scope drive.readonly) for oauth2.googleapis.com and gets an access token that lives
+service account signs a JWT (RS256, scope drive) for oauth2.googleapis.com and gets an access token that lives
 in memory only; it travels as a Bearer header to Google hosts. A
 download may be redirected to a Google content host; every hop is checked (HTTPS, port 443, allowed host) and every
 connection is made to a vetted public address (music_links._public_peer), so a redirect cannot reach the internal
 network. Nothing here logs a URL with its query string, a header or a response body.
+
+Writing (Shared Drives only) creates folders and new files through a resumable upload. It never changes, renames, moves
+or deletes a file that is already on Drive: a name taken by other content gets a " (1)" suffix, the same content is
+left alone.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.client
 import json
 import logging
@@ -86,10 +91,22 @@ SA_REFUSED = DriveError(502, "gdrive_unavailable",
                         "Google từ chối service account của app. Quản trị viên cần kiểm tra GDRIVE_SA_JSON_B64.")
 BAD_REQUEST = DriveError(422, "gdrive_bad_request", "Google Drive không nhận yêu cầu này. Mở lại thư mục rồi thử lại.")
 NO_THUMB = DriveError(404, "gdrive_no_thumbnail", "Tệp không có ảnh thu nhỏ.")
+NO_WRITE = DriveError(403, "gdrive_no_write", "Tài khoản app chỉ có quyền xem drive này; cần quyền Người đóng góp.")
+BAD_TARGET = DriveError(422, "gdrive_bad_target", "Chỉ đưa lên được thư mục trong Shared Drive đã chia sẻ cho app.")
+MISMATCH = DriveError(502, "gdrive_mismatch", "Bản trên Google Drive không khớp với bản trong kho, hãy thử lại.")
+
+UPLOAD_PATH = "/upload/drive/v3/files"
+UPLOAD_CHUNK = 8 * 1024 * 1024  # a multiple of 256 KiB, as resumable uploads require (all but the last chunk)
+UPLOAD_BACKOFF = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)  # waits between failed chunks in a row; then the upload fails
+UPLOAD_FIELDS = "id,name,md5Checksum,size"
+_WRITE_DENIED = {"insufficientFilePermissions", "insufficientPermissions", "cannotAddChild", "forbidden",
+                 "teamDrivePermissionNotSupported", "PERMISSION_DENIED"}
 
 TOKEN_HOST = "oauth2.googleapis.com"
 TOKEN_URL = f"https://{TOKEN_HOST}/token"
-SCOPE = "https://www.googleapis.com/auth/drive.readonly"  # read only: the app never writes to or deletes from Drive
+# Full Drive scope: drive.file cannot add files to folders the app did not create. What the app may write is still bounded
+# by the service account's role on each Shared Drive (Contributor or above to upload), and the app only ever adds files.
+SCOPE = "https://www.googleapis.com/auth/drive"
 TOKEN_EARLY_S = 300  # a token is renewed this long before it expires
 SHARED_FIELDS = "id,name,mimeType,size,modifiedTime,hasThumbnail,thumbnailLink,parents"
 FOLDER_TTL_S, FOLDER_CACHE_MAX = 300.0, 2000  # folder names and parents, for breadcrumbs without a call per level
@@ -198,7 +215,8 @@ class Response(Protocol):
 
 
 # transport(url, headers, watch=...): watch(abort) registers how to cut the request from another thread.
-Transport = Callable[..., Response]  # (url, headers, watch=None, body=None): body given means POST
+# (url, headers, watch=None, body=None, method=None): body given means POST; method is passed only for PUT.
+Transport = Callable[..., Response]
 
 
 class _Deadline:
@@ -294,7 +312,7 @@ class _VettedHTTPS(http.client.HTTPSConnection):
 
 
 def https_transport(url: str, headers: dict[str, str], watch: Callable[[Callable[[], None]], None] | None = None,
-                    body: bytes | None = None) -> Response:
+                    body: bytes | None = None, method: str | None = None) -> Response:
     """Each socket operation is bounded by SOCKET_TIMEOUT_S; watch() lets the caller's deadline cut the rest."""
     parts = urlsplit(url)
     conn = _VettedHTTPS(parts.hostname or "", 443, timeout=SOCKET_TIMEOUT_S, context=ssl.create_default_context())
@@ -309,7 +327,7 @@ def https_transport(url: str, headers: dict[str, str], watch: Callable[[Callable
     if watch:
         watch(abort)
     target = parts.path + (f"?{parts.query}" if parts.query else "")
-    conn.request("GET" if body is None else "POST", target, body=body,
+    conn.request(method or ("GET" if body is None else "POST"), target, body=body,
                  headers={**headers, "Accept-Encoding": "identity", "User-Agent": "img.chip"})
     if conn.sock is not None:
         # With Connection: close, getresponse() hands the socket to the response and clears conn.sock; the abort must
@@ -531,7 +549,7 @@ class Drive:
         log.warning("gdrive: too many redirects")
         raise UNAVAILABLE.fresh()
 
-    def _error(self, response: Response, url: str) -> DriveError:
+    def _error(self, response: Response, url: str, writing: bool = False) -> DriveError:
         try:
             body = json.loads(response.read(64 * 1024) or b"{}")
         except (ValueError, OSError, http.client.HTTPException):
@@ -551,6 +569,8 @@ class Drive:
                 return SA_REFUSED.fresh()
             if response.status == 400:  # a stale page token or a query Drive does not take
                 return BAD_REQUEST.fresh()
+            if writing and response.status == 403 and (reasons & _WRITE_DENIED or not reasons - {""}):
+                return NO_WRITE.fresh()  # the drive is shared with the account, but as a viewer
             # not shared with the service account (any more), or gone
             return FORBIDDEN.fresh() if response.status in (401, 403, 404) else UNAVAILABLE.fresh()
         if reasons & _KEY_REASONS or (response.status == 400 and "badRequest" not in reasons):
@@ -595,10 +615,12 @@ class Drive:
         return out
 
     def level(self, drive_id: str, folder_id: str, query: str = "", page_token: str = "", *,
-              deadline: float | None = None) -> tuple[list[dict], str]:
+              deadline: float | None = None, folders_only: bool = False) -> tuple[list[dict], str]:
         """One page of a Shared Drive folder, or of a name search across the whole drive: folders first, then by name.
-        (entries, next page token)."""
+        (entries, next page token). folders_only: the folders alone (choosing where files go)."""
         where = f"name contains '{_query_text(query)}'" if query else f"'{folder_id}' in parents"
+        if folders_only:
+            where += f" and mimeType = '{FOLDER_MIME}'"
         params = {"corpora": "drive", "driveId": drive_id, "includeItemsFromAllDrives": "true",
                   "q": f"{where} and trashed=false", "orderBy": "folder,name", "pageSize": str(SHARED_PAGE),
                   "fields": f"nextPageToken,files({SHARED_FIELDS})"}
@@ -734,3 +756,288 @@ class Drive:
         finally:
             response.close()
         return count
+
+    # Writing: Shared Drives only (service account). Nothing on Drive is ever changed or deleted, only added.
+    def _send(self, method: str, url: str, guard: _Deadline, body: bytes | None = None,
+              headers: dict[str, str] | None = None) -> Response:
+        """One request whatever its status (a rejected token is renewed once); network errors raise UNAVAILABLE."""
+        renewed = False
+        while True:
+            if not _allowed(url):
+                raise UNAVAILABLE.fresh()
+            sent = {**(headers or {}), **self._auth(urlsplit(url).hostname or "", guard)}
+            if guard.fired:
+                raise TIMEOUT.fresh()
+            try:
+                response = self._transport(url, sent, watch=guard.watch, body=body,
+                                           **({"method": method} if method not in ("GET", "POST") else {}))
+            except (OSError, http.client.HTTPException) as exc:
+                if guard.fired:
+                    raise TIMEOUT.fresh() from None
+                log.warning("gdrive %s failed: %s %s", method, safe_url(url), type(exc).__name__)
+                raise UNAVAILABLE.fresh() from None
+            if response.status == 401 and self._sa is not None and not renewed:
+                response.close()
+                self._sa.invalidate(sent.get("Authorization", "")[7:])
+                renewed = True
+                continue
+            return response
+
+    def _write_json(self, method: str, url: str, guard: _Deadline, payload: dict | None = None,
+                    headers: dict[str, str] | None = None, ok: tuple[int, ...] = (200,)) -> tuple[Response, dict]:
+        body = json.dumps(payload, ensure_ascii=False).encode() if payload is not None else None
+        sent = {"Content-Type": "application/json; charset=UTF-8", **(headers or {})} if body is not None else headers
+        response = self._send(method, url, guard, body, sent)
+        if response.status not in ok:
+            raise self._error(response, url, writing=True)
+        try:
+            data = json.loads(response.read(1024 * 1024) or b"{}")
+        except (ValueError, OSError, http.client.HTTPException):
+            data = {}
+        finally:
+            response.close()
+        return response, data if isinstance(data, dict) else {}
+
+    def write_target(self, folder_id: str, *, deadline: float | None = None) -> dict[str, str]:
+        """A place the app may put files: the root of a Shared Drive the account is a member of, or a folder (not in the
+        trash) inside one. {"id", "drive", "name"}; anything else (My Drive, a file, another drive) is refused."""
+        drives = {d["id"]: d["name"] for d in self.drives(deadline=deadline)}
+        if folder_id in drives:
+            return {"id": folder_id, "drive": folder_id, "name": drives[folder_id]}
+        with _Deadline(deadline) as guard:
+            meta = self._json(f"{API}/{quote(folder_id)}", {"fields": "id,name,mimeType,driveId,trashed"}, {}, guard)
+        if meta.get("mimeType") != FOLDER_MIME or meta.get("trashed") or meta.get("driveId") not in drives:
+            raise BAD_TARGET.fresh()
+        return {"id": folder_id, "drive": str(meta["driveId"]), "name": str(meta.get("name") or "")}
+
+    def _named(self, parent: str, drive_id: str, prefix: str, guard: _Deadline, folders: bool = False) -> list[dict]:
+        """Entries of parent (not trashed) whose name starts with prefix, as Drive matches it (callers compare exactly)."""
+        where = f"'{parent}' in parents and trashed=false and name contains '{_query_text(prefix)}'"
+        if folders:
+            where += f" and mimeType = '{FOLDER_MIME}'"
+        out: list[dict] = []
+        token = ""
+        for _ in range(20):
+            params = {"corpora": "drive", "driveId": drive_id, "includeItemsFromAllDrives": "true", "q": where,
+                      "orderBy": "folder,name", "pageSize": str(PAGE_SIZE),
+                      "fields": "nextPageToken,files(id,name,mimeType,md5Checksum,size)"}
+            if token:
+                params["pageToken"] = token
+            page = self._json(API, params, {}, guard)
+            files = page.get("files")
+            out += [f for f in (files if isinstance(files, list) else []) if isinstance(f, dict)]
+            token = page.get("nextPageToken") or ""
+            if not token:
+                break
+        return out
+
+    def ensure_folder(self, parent: str, drive_id: str, name: str, *, deadline: float | None = None) -> str:
+        """The id of the folder called name (exactly) in parent; created when there is none. One at a time per parent,
+        so two exports at once do not make two folders of the same name."""
+        with _lock_for(("folder", parent)), _Deadline(deadline) as guard:
+            for entry in self._named(parent, drive_id, name, guard, folders=True):
+                if entry.get("name") == name and entry.get("mimeType") == FOLDER_MIME and _ID.fullmatch(str(entry.get("id"))):
+                    return str(entry["id"])
+            _, data = self._write_json("POST", f"https://{API_HOST}{API}?{urlencode({'supportsAllDrives': 'true', 'fields': 'id'})}",
+                                       guard, {"name": name, "mimeType": FOLDER_MIME, "parents": [parent]})
+        if not _ID.fullmatch(str(data.get("id") or "")):
+            raise UNAVAILABLE.fresh()
+        return str(data["id"])
+
+    def put_file(self, parent: str, drive_id: str, name: str, size: int, mime: str, read: Callable[[int, int], bytes], *,
+                 saved: dict | None = None, remember: Callable[[dict], None] = lambda _: None,
+                 progress: Callable[[int], None] | None = None, stop: threading.Event | None = None,
+                 deadline: float | None = None) -> dict:
+        """Put size bytes (read(start, end) gives bytes start..end inclusive) into parent as a new file called name.
+        The same name with the same MD5 already there: nothing is sent ({"exists": True}). The name taken by other
+        content: "name (1).ext", "(2)"…. saved: the session and name of an earlier attempt, resumed where Drive stopped;
+        remember(...) is told each new one. Returns {"id", "name", "exists"}."""
+        if size <= 0:
+            raise DriveError(422, "invalid", "Tệp rỗng.")
+        saved = dict(saved or {})
+        with _lock_for(("name", parent, name)), _Deadline(deadline) as guard:
+            if isinstance(stop, Stop):
+                stop.bind(guard)
+            for _ in range(3):
+                session, final = saved.get("session"), saved.get("drive_name")
+                if not session or not final:
+                    final = self._free_name(parent, drive_id, name, lambda: _md5(read, size, stop), guard)
+                    if final is None:
+                        return {"id": "", "name": name, "exists": True}
+                    session = self._start_upload(parent, final, size, mime, guard)
+                    saved = {"session": session, "drive_name": final}
+                    remember(saved)
+                try:
+                    meta = self._transfer(session, size, read, guard, stop, progress)
+                except _SessionGone:
+                    saved = {}
+                    remember({"session": None, "drive_name": None})
+                    continue
+                return {"id": str(meta.get("id") or ""), "name": str(meta.get("name") or final), "exists": False}
+        raise UNAVAILABLE.fresh()
+
+    def _free_name(self, parent: str, drive_id: str, name: str, md5: Callable[[], str], guard: _Deadline) -> str | None:
+        stem, dot, ext = name.rpartition(".")
+        if not dot or not stem:
+            stem, ext = name, ""
+        suffix = f".{ext}" if ext else ""
+        pattern = re.compile(re.escape(stem) + r"(?: \((\d+)\))?" + re.escape(suffix))
+        taken: dict[str, str] = {}
+        for entry in self._named(parent, drive_id, stem, guard):
+            entry_name = str(entry.get("name") or "")
+            if pattern.fullmatch(entry_name) and entry.get("mimeType") != FOLDER_MIME:
+                taken[entry_name] = str(entry.get("md5Checksum") or "")
+            elif entry.get("mimeType") == FOLDER_MIME and entry_name == name:
+                taken[entry_name] = ""  # a folder of that name: the file gets another name
+        if not taken:
+            return name
+        digest = md5()
+        if digest in taken.values():
+            return None
+        n = 0
+        while (candidate := name if n == 0 else f"{stem} ({n}){suffix}") in taken:
+            n += 1
+        return candidate
+
+    def _start_upload(self, parent: str, name: str, size: int, mime: str, guard: _Deadline) -> str:
+        url = f"https://{API_HOST}{UPLOAD_PATH}?" + urlencode({"uploadType": "resumable", "supportsAllDrives": "true",
+                                                               "fields": UPLOAD_FIELDS})
+        response, _ = self._write_json("POST", url, guard, {"name": name, "parents": [parent]},
+                                       {"X-Upload-Content-Type": mime, "X-Upload-Content-Length": str(size)})
+        location = response.getheader("Location") or ""
+        if not _allowed(location) or urlsplit(location).path != UPLOAD_PATH:
+            log.warning("gdrive upload session refused: %s", safe_url(location))
+            raise UNAVAILABLE.fresh()
+        return location
+
+    def _transfer(self, session: str, size: int, read: Callable[[int, int], bytes], guard: _Deadline,
+                  stop: threading.Event | None, progress: Callable[[int], None] | None) -> dict:
+        """Send the bytes Drive does not have yet, chunk by chunk; after a failed chunk ask Drive where it stands and go on
+        from there. The MD5 of what was sent is checked against Drive's own at the end."""
+        digest, hashed = hashlib.md5(), 0
+
+        def catch_up(upto: int) -> None:  # hash bytes Drive already holds (an earlier attempt sent them)
+            nonlocal digest, hashed
+            if hashed > upto:
+                digest, hashed = hashlib.md5(), 0
+            while hashed < upto:
+                end = min(upto, hashed + UPLOAD_CHUNK)
+                digest.update(read(hashed, end - 1))
+                hashed = end
+
+        failures = 0
+        offset, done = self._status(session, size, guard)
+        while done is None:
+            if stop is not None and stop.is_set():
+                raise UNAVAILABLE.fresh()
+            if progress:
+                progress(offset)
+            end = min(size, offset + UPLOAD_CHUNK)
+            chunk = read(offset, end - 1)
+            if len(chunk) != end - offset:
+                raise UNAVAILABLE.fresh()
+            try:
+                response = self._send("PUT", session, guard, chunk,
+                                      {"Content-Range": f"bytes {offset}-{end - 1}/{size}"})
+            except DriveError as exc:
+                if exc.code != UNAVAILABLE.code:
+                    raise
+                response = None
+            if response is not None and response.status in (200, 201, 308):
+                accepted, done = self._outcome(response, session, size)
+                if accepted > offset:
+                    catch_up(offset)
+                    digest.update(chunk[:accepted - offset])
+                    hashed = accepted
+                offset, failures = accepted, 0
+                continue
+            if response is not None:
+                if response.status in (404, 410):
+                    response.close()
+                    raise _SessionGone()
+                if response.status != 429 and response.status < 500:
+                    raise self._error(response, session, writing=True)
+                response.close()
+            if failures >= len(UPLOAD_BACKOFF):
+                raise UNAVAILABLE.fresh()
+            wait = UPLOAD_BACKOFF[failures]
+            failures += 1
+            if (stop.wait(wait) if stop is not None else time.sleep(wait)) or guard.fired:
+                raise (TIMEOUT if guard.fired else UNAVAILABLE).fresh()
+            try:
+                offset, done = self._status(session, size, guard)
+            except DriveError as exc:
+                if exc.code != UNAVAILABLE.code:
+                    raise
+        catch_up(size)
+        if str(done.get("md5Checksum") or "") != digest.hexdigest() or str(done.get("size") or size) != str(size):
+            log.warning("gdrive upload landed with another checksum")
+            raise MISMATCH.fresh()
+        return done
+
+    def _status(self, session: str, size: int, guard: _Deadline) -> tuple[int, dict | None]:
+        """Where an upload session stands: (bytes Drive holds, the file's metadata once complete)."""
+        response = self._send("PUT", session, guard, b"", {"Content-Range": f"bytes */{size}"})
+        if response.status in (404, 410):
+            response.close()
+            raise _SessionGone()
+        if response.status not in (200, 201, 308):
+            if response.status == 429 or response.status >= 500:
+                response.close()
+                raise UNAVAILABLE.fresh()
+            raise self._error(response, session, writing=True)
+        return self._outcome(response, session, size)
+
+    @staticmethod
+    def _outcome(response: Response, session: str, size: int) -> tuple[int, dict | None]:
+        try:
+            if response.status == 308:
+                match = re.fullmatch(r"bytes=0-(\d+)", (response.getheader("Range") or "").strip())
+                return (int(match.group(1)) + 1 if match else 0), None
+            try:
+                data = json.loads(response.read(64 * 1024) or b"{}")
+            except (ValueError, OSError, http.client.HTTPException):
+                raise UNAVAILABLE.fresh() from None
+            return size, data if isinstance(data, dict) else {}
+        finally:
+            response.close()
+
+
+class _SessionGone(Exception):
+    """Drive no longer knows the upload session (expired or never finished): start a new one."""
+
+
+_locks: dict[tuple, list] = {}
+_locks_guard = threading.Lock()
+
+
+class _lock_for:
+    """A lock per key (a parent folder, a file name in a folder), dropped when nobody holds or waits for it."""
+
+    def __init__(self, key: tuple) -> None:
+        self.key = key
+
+    def __enter__(self) -> None:
+        with _locks_guard:
+            entry = _locks.get(self.key)
+            if entry is None:
+                entry = _locks[self.key] = [threading.Lock(), 0]
+            entry[1] += 1
+        entry[0].acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        with _locks_guard:
+            entry = _locks[self.key]
+            entry[0].release()
+            entry[1] -= 1
+            if not entry[1]:
+                del _locks[self.key]
+
+
+def _md5(read: Callable[[int, int], bytes], size: int, stop: threading.Event | None) -> str:
+    digest = hashlib.md5()
+    for start in range(0, size, UPLOAD_CHUNK):
+        if stop is not None and stop.is_set():
+            raise UNAVAILABLE.fresh()
+        digest.update(read(start, min(size, start + UPLOAD_CHUNK) - 1))
+    return digest.hexdigest()

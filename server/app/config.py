@@ -76,6 +76,10 @@ class Settings:
     gdrive_api_key: str = field(default="", repr=False)
     gdrive_max_files: int = 200
     gdrive_sa_json_b64: str = field(default="", repr=False)  # a service account for Shared Drives (main parses it)
+    gdrive_upload_concurrency: int = 2  # files going up to Shared Drives at once (beside processing, never in its slots)
+    # Where files go up when nobody picks a folder: images, and videos with tracks. Ids stay on the server.
+    gdrive_upload_image_folder_id: str = field(default="", repr=False)
+    gdrive_upload_video_folder_id: str = field(default="", repr=False)
     min_free_disk_gb: float = 3.0
     base_mb: int = 512
     slot_mb: int = 768
@@ -118,6 +122,9 @@ class Settings:
             gdrive_api_key=os.environ.get("GDRIVE_API_KEY", "").strip(),
             gdrive_max_files=_int("GDRIVE_MAX_FILES", 200),
             gdrive_sa_json_b64=os.environ.get("GDRIVE_SA_JSON_B64", "").strip(),
+            gdrive_upload_concurrency=_int("GDRIVE_UPLOAD_CONCURRENCY", 2),
+            gdrive_upload_image_folder_id=os.environ.get("GDRIVE_UPLOAD_IMAGE_FOLDER_ID", "").strip(),
+            gdrive_upload_video_folder_id=os.environ.get("GDRIVE_UPLOAD_VIDEO_FOLDER_ID", "").strip(),
             min_free_disk_gb=_float("MIN_FREE_DISK_GB", 3.0),
             base_mb=_int("BASE_MB", 512),
             slot_mb=_int("SLOT_MB", 768),

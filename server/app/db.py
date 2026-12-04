@@ -439,18 +439,21 @@ class Database:
                                 WHERE status IN ('queued','processing','uploading')""").fetchone()[0]
 
     def requeue_drive_jobs(self) -> list[str]:
-        """Drive files not yet downloaded need nothing from scratch but their Drive id: queue them again after a restart."""
+        """Drive files not yet downloaded need nothing from scratch but their Drive id, and files going up to Drive read
+        S3 (resuming their upload session): queue both again after a restart. Returns the downloads (they get a job
+        directory again)."""
         with self.tx() as conn:
-            ids = [r[0] for r in conn.execute(
-                f"SELECT id FROM jobs WHERE kind = 'gdrive' AND status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)]
+            rows = conn.execute(
+                f"SELECT id, kind FROM jobs WHERE kind IN ('gdrive','drive_up') AND status IN ({','.join('?' * len(ACTIVE))})",
+                ACTIVE).fetchall()
             conn.executemany("""UPDATE jobs SET status='queued', stage=NULL, progress=NULL, started_at=NULL,
-                                revision=revision+1 WHERE id=?""", [(i,) for i in ids])
-            return ids
+                                revision=revision+1 WHERE id=?""", [(r[0],) for r in rows])
+            return [r[0] for r in rows if r[1] == "gdrive"]
 
     def fail_active_jobs(self, message: str) -> int:
         with self.tx() as conn:
             cur = conn.execute(
-                f"UPDATE jobs SET status = 'error', error = ?, finished_at = ? WHERE kind != 'gdrive' "
+                f"UPDATE jobs SET status = 'error', error = ?, finished_at = ? WHERE kind NOT IN ('gdrive','drive_up') "
                 f"AND status IN ({','.join('?' * len(ACTIVE))})",
                 (message, now(), *ACTIVE),
             )

@@ -1,7 +1,9 @@
 """Shared Drives through a service account: token, browsing, thumbnails and imports, against a fake Drive."""
 
 import base64
+import hashlib
 import json
+import re
 import logging
 import subprocess
 import threading
@@ -37,6 +39,11 @@ class FakeSharedDrive(FakeDrive):
         super().__init__()
         self.public_key, self.valid, self.issued, self.lifetime = public_key, set(), 0, 3600
         self.drives, self.thumb_calls, self.page_size = {}, 0, 3
+        # Writing: drives where the account is only a viewer, upload sessions by id, and what the next chunks meet:
+        # a status code (nothing stored), "drop" (stored, then the connection breaks) or "hold" (waits for release
+        # or the caller's abort).
+        self.readonly, self.sessions, self.chunk_faults, self.puts, self.created = set(), {}, [], 0, 0
+        self.release = threading.Event()
 
     def add_drive(self, drive_id, name):
         self.drives[drive_id] = name
@@ -60,20 +67,86 @@ class FakeSharedDrive(FakeDrive):
 
     def entry(self, f):
         out = self.meta(f)
+        if f["mimeType"] != gdrive.FOLDER_MIME and not f["mimeType"].startswith(gdrive.NATIVE_PREFIX):
+            out["md5Checksum"] = hashlib.md5(f["body"]).hexdigest()
         out.update(driveId=f["drive"], parents=[f["parent"]], modifiedTime="2026-12-01T08:00:00.000Z",
                    hasThumbnail=bool(f.get("thumb")))
         if f.get("thumb"):
             out["thumbnailLink"] = f"https://lh3.googleusercontent.com/thumb/{f['id']}=s220"
         return out
 
-    def __call__(self, url, headers, watch=None, body=None):
+    def drive_of(self, parent):
+        if parent in self.drives:
+            return parent
+        f = self.files.get(parent)
+        return f["drive"] if f and f["mimeType"] == gdrive.FOLDER_MIME else None
+
+    def write(self, url, headers, body, method, watch):
+        p = urlsplit(url)
+        q = {k: v[0] for k, v in parse_qs(p.query).items()}
+        if method == "PUT":
+            session = self.sessions.get(q.get("upload_id"))
+            if session is None:
+                return error(404, "notFound")
+            data, size = session["data"], session["size"]
+            span = headers["Content-Range"]
+            if span != f"bytes */{size}":
+                self.puts += 1
+                start, end = (int(x) for x in re.fullmatch(r"bytes (\d+)-(\d+)/\d+", span).groups())
+                assert len(body) == end - start + 1 and (end + 1 == size or len(body) % (256 * 1024) == 0)
+                fault = self.chunk_faults.pop(0) if self.chunk_faults else None
+                if fault == "hold":
+                    cut = threading.Event()
+                    watch(cut.set)
+                    while not (self.release.is_set() or cut.is_set()):
+                        time.sleep(0.01)
+                    if cut.is_set():
+                        raise OSError("connection shut down")
+                elif isinstance(fault, int):
+                    return error(fault, "backendError")
+                if start == len(data):
+                    data.extend(body)
+                if fault == "drop":
+                    raise OSError("connection reset")
+            if len(data) == size:
+                if session.get("file") is None:
+                    fid = f"up-{len(self.files):010d}"
+                    super(FakeSharedDrive, self).add(fid, session["name"], session["mime"], bytes(data), session["parent"],
+                                                     drive=session["drive"])
+                    session["file"] = fid
+                f = self.files[session["file"]]
+                return Resp(200, json.dumps({"id": f["id"], "name": f["name"], "size": str(size),
+                                             "md5Checksum": hashlib.md5(f["body"]).hexdigest()}).encode())
+            return Resp(308, b"", {"Range": f"bytes=0-{len(data) - 1}"} if data else {})
+        meta = json.loads(body)
+        drive = self.drive_of(meta["parents"][0])
+        if drive is None:
+            return error(404, "notFound")
+        if drive in self.readonly:
+            return error(403, "insufficientFilePermissions")
+        assert q["supportsAllDrives"] == "true"
+        if p.path == gdrive.UPLOAD_PATH:
+            assert q["uploadType"] == "resumable" and int(headers["X-Upload-Content-Length"]) > 0
+            uid = f"sess{len(self.sessions)}"
+            self.sessions[uid] = {"name": meta["name"], "parent": meta["parents"][0], "drive": drive, "data": bytearray(),
+                                  "size": int(headers["X-Upload-Content-Length"]), "mime": headers["X-Upload-Content-Type"]}
+            return Resp(200, b"", {"Location": f"https://{gdrive.API_HOST}{gdrive.UPLOAD_PATH}?uploadType=resumable&upload_id={uid}"})
+        assert meta["mimeType"] == gdrive.FOLDER_MIME
+        self.created += 1
+        fid = f"fold-new{self.created:06d}"
+        self.add(fid, meta["name"], gdrive.FOLDER_MIME, parent=meta["parents"][0], drive=drive)
+        return Resp(200, json.dumps({"id": fid}).encode())
+
+    def __call__(self, url, headers, watch=None, body=None, method=None):
         p = urlsplit(url)
         if p.hostname == gdrive.TOKEN_HOST:
             return self.token(body)
-        assert "X-Goog-Api-Key" not in headers and body is None
+        assert "X-Goog-Api-Key" not in headers
         if headers.get("Authorization", "")[7:] not in self.valid:
             return error(401, "authError")
         self.calls.append((url, dict(headers)))
+        if body is not None or method:
+            return self.write(url, headers, body, method, watch)
         q = {k: v[0] for k, v in parse_qs(p.query).items()}
         if p.hostname != gdrive.API_HOST:
             self.thumb_calls += 1
@@ -91,12 +164,14 @@ class FakeSharedDrive(FakeDrive):
         if p.path == gdrive.API:
             assert q["corpora"] == "drive" and q["supportsAllDrives"] == "true" and q["orderBy"] == "folder,name"
             where = q["q"]
-            if where.startswith("name contains '"):
-                needle = where[len("name contains '"):where.rindex("' and trashed")].replace("\\'", "'")
-                kids = [f for f in self.files.values() if f["drive"] == q["driveId"] and needle.lower() in f["name"].lower()]
-            else:
-                parent = where.split("'")[1]
-                kids = [f for f in self.files.values() if f["drive"] == q["driveId"] and f["parent"] == parent]
+            kids = [f for f in self.files.values() if f["drive"] == q["driveId"] and not f.get("trashed")]
+            if name := re.search(r"name contains '((?:[^'\\]|\\.)*)'", where):
+                needle = name.group(1).replace("\\'", "'").replace("\\\\", "\\").lower()
+                kids = [f for f in kids if needle in f["name"].lower()]
+            if parent := re.search(r"'([^']+)' in parents", where):
+                kids = [f for f in kids if f["parent"] == parent.group(1)]
+            if f"mimeType = '{gdrive.FOLDER_MIME}'" in where:
+                kids = [f for f in kids if f["mimeType"] == gdrive.FOLDER_MIME]
             kids.sort(key=lambda f: (f["mimeType"] != gdrive.FOLDER_MIME, f["name"]))
             start = int(q.get("pageToken") or 0)
             end = start + self.page_size
@@ -107,6 +182,9 @@ class FakeSharedDrive(FakeDrive):
         f = self.files.get(p.path.rsplit("/", 1)[-1])
         if f is None or f.get("unshared"):
             return error(404, "notFound")
+        if q.get("fields", "").endswith("trashed"):
+            return Resp(200, json.dumps({**self.entry(f), "trashed": bool(f.get("trashed")),
+                                         **({"driveId": None} if f.get("my_drive") else {})}).encode())
         if q.get("alt") == "media":
             if f.get("hold"):
                 assert f["hold"].wait(30)

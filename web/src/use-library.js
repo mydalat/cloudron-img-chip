@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { itemsAfterSnapshot, jobsAfterSnapshot, primaryFor } from './media.js';
 import { preload, request, subscribe } from './api.js';
+import { existsText } from './drive-export.js';
 import { applyDeleted, applyFolderDeleted, applyRenamed, withLatestName, withoutFolders } from './library-events.js';
 
 // Each snapshot belongs to one opened folder. Invalidate in-flight reads when a
@@ -51,6 +52,14 @@ export function useLibrary(folderId, toast) {
         return { ...prev, jobs, items: [item, ...prev.items.filter(it => it.id !== item.id)] };
       });
       refreshFolders();
+    };
+    // Files found already on Drive (same name and content), announced together a moment after the last one.
+    let exists = [];
+    let existsTimer;
+    const announceExists = name => {
+      exists.push(name);
+      clearTimeout(existsTimer);
+      existsTimer = setTimeout(() => { toast(existsText(exists), 'wink'); exists = []; }, 800);
     };
     let ticks = new Map();
     let receivedItems = new Map();
@@ -106,10 +115,11 @@ export function useLibrary(folderId, toast) {
       job(job) {
         if (pending) ticks.set(job.id, job);
         if (job.status === 'done') {
+          if (job.kind === 'drive_up' && job.stage === 'drive_exists' && !settledRef.current.has(job.id)) announceExists(job.name);
           settle(job);
           scheduleFinalSync();
           // In the open folder the card stays (as "done") until its image is ready; the item handler removes it.
-          setData(prev => prev.folderId === job.folder_id && !prev.items.some(it => it.id === job.item_id)
+          setData(prev => prev.folderId === job.folder_id && job.kind !== 'drive_up' && !prev.items.some(it => it.id === job.item_id)
             ? { ...prev, jobs: prev.jobs.map(j => j.id === job.id ? job : j) }
             : { ...prev, jobs: prev.jobs.filter(j => j.id !== job.id) });
           return;

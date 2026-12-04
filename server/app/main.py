@@ -37,7 +37,7 @@ from .db import Database, FolderMissing, MusicConflict, OperationConflict, now
 from .events import Broker
 from .faces import face_for
 from .jobqueue import JobQueue, default_executor
-from .storage import Storage
+from .storage import CONTENT_TYPES, Storage
 from .uploads import HEADER_ALLOWANCE, BadUpload, ClientGone, UploadTooLarge, receive_file
 from .views import folder_view, item_view
 from .zips import ZIP_MAX_ITEMS, Entry, ZipResponse, Zips, ZipUnavailable, unique_names, zip_chunks
@@ -53,6 +53,8 @@ DELETE_CHUNK = 50  # images per chunk; a chunk's rows are removed in one transac
 DELETE_BUDGET_S = 45.0  # a bulk delete answers within this, before the proxy cuts the request
 PING_SECONDS = 15
 GDRIVE_TIMEOUT_S = 1800.0  # one Drive file must arrive within this
+EXPORT_TIMEOUT_S = 3600.0  # one file must reach Drive within this (resumed attempts get a new hour)
+DEFAULT_BROKEN = "Thư mục mặc định không dùng được"
 SHARED_READERS = 8  # Shared Drive files whose metadata one import reads at once
 SEEN_MAX = 20_000  # Shared Drive ids remembered from listings (thumbnails are served for those only)
 THUMB_TIMEOUT_S = 20.0
@@ -154,6 +156,12 @@ class RetryIn(BaseModel):
     music_job_id: str | None = None
 
 
+class DriveExportIn(BaseModel):
+    target_id: str | None = Field(default=None, max_length=200)  # None: each file to the default folder of its type
+    items: list[str] = Field(default_factory=list, max_length=BATCH_MAX)
+    folder_ids: list[str] = Field(default_factory=list, max_length=FOLDERS_MAX)
+
+
 class ZipIn(BaseModel):
     folder_id: str
     ids: list[str] = Field(min_length=1, max_length=ZIP_MAX_ITEMS)
@@ -196,7 +204,7 @@ def create_app(
             storage_factory=lambda: state["storage"],
             executor_factory=executor_factory or (lambda: default_executor(res.slots, res.onnx_threads)),
             on_status=publish_status, job_timeout=s.job_timeout_s, settings=s, threads=res.onnx_threads,
-            fetch_fn=fetch_gdrive,
+            fetch_fn=fetch_gdrive, export_fn=export_drive,
         )
         state["queue"] = queue
         await queue.kick()  # Drive files queued again by on_startup
@@ -255,6 +263,9 @@ def create_app(
             "music_folder_id": (music_folder(False) or {}).get("id"), "music_folder_name": s.music_folder_name,
             "ytdlp_enabled": s.ytdlp_enabled, "gdrive_enabled": s.gdrive_enabled, "gdrive_max_files": s.gdrive_max_files,
             "gdrive_sa_enabled": state.get("drive_sa") is not None,
+            # Only whether a default folder is set: its id stays on the server.
+            "gdrive_upload_default_image": bool(s.gdrive_upload_image_folder_id),
+            "gdrive_upload_default_video": bool(s.gdrive_upload_video_folder_id),
             "max_video_mb": s.max_video_mb, "max_audio_mb": s.max_audio_mb,
             "cpus": res.cpus, "free_disk_gb": round(disk_free_gb(s.tmp_dir), 1), "max_upload_mb": s.max_upload_mb,
             "running": counts.get("processing", 0) + counts.get("uploading", 0), "queued": counts.get("queued", 0),
@@ -544,7 +555,7 @@ def create_app(
 
     @app.get("/api/drive/list")
     async def shared_list(drive: str, folder: str = "", q: str = Query("", max_length=100),
-                          page: str = Query("", max_length=1024), into: str = "") -> dict[str, Any]:
+                          page: str = Query("", max_length=1024), into: str = "", folders_only: bool = False) -> dict[str, Any]:
         """One page of a Shared Drive folder (folder empty: the drive's root) or of a name search (q) across the drive.
         into: the app folder the files would land in (images are refused in the music folder)."""
         client = shared_client()
@@ -555,7 +566,7 @@ def create_app(
         in_music = in_music_folder(into) if into else False
         query = " ".join(q.split())
         deadline = time.monotonic() + gdrive.LIST_TIMEOUT_S
-        listing = drive_call(client.level, drive, folder, query, page, deadline=deadline)
+        listing = drive_call(client.level, drive, folder, query, page, deadline=deadline, folders_only=folders_only)
         if query or page:
             (entries, token), crumbs = await listing, []
         else:  # both at once: a deep folder's breadcrumb walks one call per level it does not know yet
@@ -797,6 +808,155 @@ def create_app(
                 "params": json.dumps({**fresh["params"], "source": "gdrive", "gdrive_url": params["gdrive_url"]},
                                      ensure_ascii=False)}
 
+    # Up to Shared Drives: stored files (as shown in the app, from S3) go into a folder the service account may write to.
+    def export_kind(item: dict) -> str:
+        return "image" if item.get("media", "image") == "image" else "video"  # tracks follow videos
+
+    def default_folder_id(kind: str) -> str:
+        s: Settings = state["settings"]
+        return s.gdrive_upload_image_folder_id if kind == "image" else s.gdrive_upload_video_folder_id
+
+    async def default_targets(deadline: float) -> dict[str, dict | None]:
+        """Each type's default folder checked on its own: {"image": {...} | {"error": …} | None, "video": …}."""
+        client = shared_client()
+
+        async def one(kind: str) -> dict | None:
+            folder_id = default_folder_id(kind)
+            if not folder_id:
+                return None
+            if not gdrive._ID.fullmatch(folder_id):
+                return {"error": DEFAULT_BROKEN + ": mã thư mục không hợp lệ."}
+            try:
+                return await drive_call(client.write_target, folder_id, deadline=deadline)
+            except ApiError as exc:
+                log.warning("default %s upload folder unusable: %s", kind, exc.code)
+                return {"error": f"{DEFAULT_BROKEN}: {exc.message}"}
+
+        image, video = await asyncio.gather(one("image"), one("video"))
+        return {"image": image, "video": video}
+
+    @app.get("/api/drive/export-defaults")
+    async def export_defaults() -> dict[str, Any]:
+        """The names of the default folders (never their ids), or why one cannot be used."""
+        targets = await default_targets(time.monotonic() + gdrive.LIST_TIMEOUT_S)
+        return {k: (None if v is None else {"error": v["error"]} if "error" in v else {"name": v["name"]})
+                for k, v in targets.items()}
+
+    @app.post("/api/drive/exports", status_code=202, dependencies=mutating)
+    async def drive_export(body: DriveExportIn) -> dict[str, Any]:
+        storage()
+        client = shared_client()
+        s: Settings = state["settings"]
+        db = state["db"]
+        ids = list(dict.fromkeys(body.items))
+        items = db.get_items(ids)
+        if len(items) != len(ids):
+            raise ApiError(404, "not_found", "Các tệp đã chọn không còn.")
+        groups: list[tuple[dict | None, list[dict]]] = [(None, items)] if items else []
+        for folder_id in dict.fromkeys(body.folder_ids):
+            groups.append((folder_or_404(folder_id), db.list_items(folder_id)[::-1]))  # oldest first, as they arrived
+        total = sum(len(rows) for _, rows in groups)
+        if not total:
+            raise ApiError(422, "gdrive_nothing", "Không có tệp nào để đưa lên Drive.")
+        if total > s.gdrive_max_files:
+            raise ApiError(422, "gdrive_too_many", f"Mỗi lượt đưa lên Drive tối đa {s.gdrive_max_files} tệp, hãy chọn bớt.")
+        deadline = time.monotonic() + gdrive.LIST_TIMEOUT_S
+        kinds = {export_kind(i) for _, rows in groups for i in rows}
+        if body.target_id is not None:
+            drive_ids(body.target_id)
+            chosen = await drive_call(client.write_target, body.target_id, deadline=deadline)
+            targets = {k: chosen for k in kinds}
+        else:
+            defaults = await default_targets(deadline)
+            label = {"image": "ảnh", "video": "video và nhạc"}
+            for kind in sorted(kinds):
+                found = defaults[kind]
+                if found is None:
+                    raise ApiError(422, "gdrive_no_default", f"Chưa có thư mục mặc định cho {label[kind]}; hãy chọn thư mục.")
+                if "error" in found:
+                    raise ApiError(422, "gdrive_default_broken", found["error"] + f" (thư mục cho {label[kind]}). Hãy chọn thư mục.")
+            targets = {k: defaults[k] for k in kinds}
+        jobs: list[dict] = []
+        subfolders: dict[tuple[str, str], str] = {}
+        for folder, rows in groups:
+            for item in rows:
+                target = targets[export_kind(item)]
+                parent = target["id"]
+                if folder is not None:  # a whole app folder: a folder of the same name inside the destination
+                    key = (target["id"], folder["id"])
+                    if key not in subfolders:
+                        subfolders[key] = await drive_call(client.ensure_folder, target["id"], target["drive"],
+                                                           clean_name(folder["name"]) or "img.chip", deadline=deadline)
+                    parent = subfolders[key]
+                job = inputs.job_record(item["folder_id"], item["name"], item["size"])
+                job.update(kind="drive_up", weight=0, ext=item["s3_key"].rpartition(".")[2],
+                           params={"item_id": item["id"], "parent": parent, "drive": target["drive"]})
+                jobs.append(job)
+        try:
+            await run_in_threadpool(db.register_batch, jobs)
+        except FolderMissing:
+            raise FOLDER_GONE from None
+        q = state["queue"]
+        await q.kick()
+        views = await run_in_threadpool(q.views, [j["id"] for j in jobs])
+        for view in views:
+            if view["status"] == "queued":
+                state["broker"].publish("job", view)
+        publish_status()
+        log.info("drive export: %d files queued", len(jobs))
+        return {"jobs": views}
+
+    async def export_drive(job: dict, progress: Callable[[float], None]) -> dict[str, Any]:
+        """Send one stored file to its Drive folder (see gdrive.Drive.put_file), resuming an earlier session if any."""
+        params = json.loads(job["params"])
+        client, st, db = shared_client(), storage(), state["db"]
+        rows = db.get_items([params["item_id"]])
+        if not rows:
+            raise ApiError(404, "not_found", "Tệp không còn trong thư mục của app.")
+        item = rows[0]
+        ext = item["s3_key"].rpartition(".")[2].lower()
+        mime = CONTENT_TYPES.get(ext, "application/octet-stream")
+
+        def read(start: int, end: int) -> bytes:
+            try:
+                return st.read_range(item["s3_key"], start, end)
+            except Exception as exc:  # noqa: BLE001 - S3's errors carry request details: name the failure only
+                log.warning("job %s: S3 read failed: %s", job["id"], type(exc).__name__)
+                raise ApiError(502, "s3_unavailable", "Không đọc được tệp từ kho S3, thử lại sau.") from None
+
+        def remember(saved: dict) -> None:
+            params.update(saved)
+            db.update_job(job["id"], params=json.dumps(params, ensure_ascii=False))
+
+        sent = [0]
+        stop = gdrive.Stop()
+
+        def run() -> dict:
+            size = st.size(item["s3_key"])
+            sent[1:] = [size]
+            return client.put_file(params["parent"], params["drive"], item["name"], size, mime, read,
+                                   saved={k: params.get(k) for k in ("session", "drive_name")}, remember=remember,
+                                   progress=lambda n: sent.__setitem__(0, n), stop=stop,
+                                   deadline=time.monotonic() + EXPORT_TIMEOUT_S)
+
+        task = asyncio.create_task(asyncio.to_thread(run))
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=1)
+                if len(sent) > 1 and sent[1]:
+                    progress(sent[0] * 100 / sent[1])
+            try:
+                return task.result()
+            except gdrive.DriveError as exc:
+                if exc.code == gdrive.MISMATCH.code:  # that session is spent: a retry starts a new one
+                    remember({"session": None, "drive_name": None})
+                raise ApiError(exc.status, exc.code, exc.message) from None
+        except asyncio.CancelledError:
+            stop.set()
+            with contextlib.suppress(BaseException):
+                await task
+            raise
+
     @app.get("/api/folders/{folder_id}/items")
     def list_items(folder_id: str) -> dict[str, Any]:
         folder_or_404(folder_id)
@@ -1016,6 +1176,14 @@ def create_app(
         job = db.get_job(job_id)
         if not job:
             raise NOT_FOUND
+        if job["kind"] == "drive_up":  # nothing kept on disk: the stored file is read again, the session resumed
+            if job["status"] != "error":
+                raise ApiError(409, "retry_unavailable", "Tệp này đang được đưa lên Drive.")
+            db.update_job(job_id, status="queued", stage=None, error=None, error_code=None, started_at=None,
+                          finished_at=None, progress=0)
+            await q.kick()
+            q._publish_job(job_id)
+            return q.view(job_id)
         if job["pending_keys"]:
             raise CLEANUP_PENDING
         if (job["status"] != "error" or not job["retry_until"] or job["retry_until"] <= time.time()

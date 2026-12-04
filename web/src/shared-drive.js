@@ -1,13 +1,14 @@
 // Pure helpers of the Shared Drive picker (shared-drive-picker.jsx); the server re-reads every chosen file.
 
 // The list request for one place: a folder of a drive (folder '' = the drive's root) or a name search across the drive.
-export function listPath({ drive, folder = '', query = '', page = '', into = '' }) {
+export function listPath({ drive, folder = '', query = '', page = '', into = '', foldersOnly = false }) {
   const params = new URLSearchParams({ drive });
   const q = String(query || '').trim().replace(/\s+/g, ' ');
   if (q) params.set('q', q);
   else if (folder && folder !== drive) params.set('folder', folder);
   if (page) params.set('page', page);
   if (into) params.set('into', into);
+  if (foldersOnly) params.set('folders_only', '1');
   return 'drive/list?' + params.toString();
 }
 

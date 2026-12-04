@@ -104,6 +104,17 @@ class Storage:
         """The object's body, to read in chunks (iter_chunks) and close."""
         return self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
 
+    def read_range(self, key: str, start: int, end: int) -> bytes:
+        """Bytes start..end (inclusive) of an object: one ranged GET, so a large file is never held whole."""
+        body = self.client.get_object(Bucket=self.bucket, Key=key, Range=f"bytes={start}-{end}")["Body"]
+        try:
+            return body.read()
+        finally:
+            body.close()
+
+    def size(self, key: str) -> int:
+        return int(self.client.head_object(Bucket=self.bucket, Key=key)["ContentLength"])
+
     def presign(self, key: str, download_name: str | None = None, *, inline: bool = False) -> str:
         params = {"Bucket": self.bucket, "Key": key}
         if inline:

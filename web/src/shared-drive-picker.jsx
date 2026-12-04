@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from './api.js';
 import { mediaLabel, rowNote, sizeLabel } from './drive.js';
+import { exportPlan } from './drive-export.js';
 import { appendPage, canImport, collectAll, emptySelection, importLabel, listPath, placeKey, placeState, setAll, sharedChoice, toggle }
   from './shared-drive.js';
 
@@ -22,7 +23,9 @@ function Thumb({ item }) {
 
 // Browse the Shared Drives shared with the app's service account: drives, then folders (breadcrumb, back), a name
 // search across the drive, and ticks that survive moving between folders. The server downloads what is chosen.
-export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
+// destination: choosing where files go up instead ({ count, kinds, defaults, max, onSend(place) }): folders only, no
+// ticks; the folder open is the destination, the list of drives stands for the default folders.
+export function SharedDrivePicker({ folderId, onChoose, onCancel, destination }) {
   const [drives, setDrives] = useState(null);
   const [maxFiles, setMaxFiles] = useState(Infinity);
   // null: the list of drives; else { drive: {id, name}, folder: '' | id, trail: the folders above and including it, or
@@ -44,7 +47,12 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
   const choice = sharedChoice(sel.chosen, maxFiles);
   const key = place && placeKey({ drive: place.drive.id, folder: place.folder, query: search });
   const here = placeState(sel, list.items, key, Boolean(list.next));
-  const ready = canImport(choice, { busy, selecting });
+  const pickFolder = Boolean(destination);
+  const trailNow = place?.trail || [];
+  const target = place && { drive: place.drive.id, folder: place.folder,
+    name: place.folder ? trailNow.at(-1)?.name || list.crumbs.at(-1)?.name || '…' : place.drive.name };
+  const plan = pickFolder && exportPlan({ ...destination, place: target, busy });
+  const ready = pickFolder ? plan.ready : canImport(choice, { busy, selecting });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -67,8 +75,8 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
     setSelecting(false);
     setList(prev => ({ ...(page ? prev : { items: [], next: '', crumbs: [] }), loading: true, error: '' }));
     try {
-      const data = await request(listPath({ drive: place.drive.id, folder: place.folder, query: search, page, into: folderId }),
-        'GET', undefined, controller.signal);
+      const data = await request(listPath({ drive: place.drive.id, folder: place.folder, query: search, page,
+        into: pickFolder ? '' : folderId, foldersOnly: pickFolder }), 'GET', undefined, controller.signal);
       setList(prev => ({ items: page ? appendPage(prev.items, data.items) : data.items, next: data.next,
         crumbs: page || search ? prev.crumbs : data.breadcrumb, loading: false, error: '' }));
       if (!page && !search && !place.trail) setPlace(p => (p === place ? { ...p, trail: data.breadcrumb } : p));
@@ -151,14 +159,15 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
     if (!ready) return;
     setBusy(true); setError('');
     try {
-      await onChoose({ source: 'shared', file_ids: choice.ids, videos: choice.videos, count: choice.count });
+      if (pickFolder) await destination.onSend(target);
+      else await onChoose({ source: 'shared', file_ids: choice.ids, videos: choice.videos, count: choice.count });
     } catch (err) {
       setError(err.message);
       setBusy(false);
     }
   }
 
-  const where = !place ? 'Chọn một Shared Drive' : search ? 'Kết quả tìm «' + search + '»' : (place.folder && trail.at(-1)?.name) || place.drive.name;
+  const where = !place ? (pickFolder ? 'Hoặc chọn thư mục khác' : 'Chọn một Shared Drive') : search ? 'Kết quả tìm «' + search + '»' : (place.folder && trail.at(-1)?.name) || place.drive.name;
   return <form className="drive-pane" noValidate aria-busy={busy} onSubmit={e => { e.preventDefault(); submit(); }}>
     <div className="music-body drive-browse">
       {place && <div className="drive-bar">
@@ -180,7 +189,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
       <div className="drive-list">
         <div className="drive-head">
           <span className="drive-title" title={where}>{where}</span>
-          {here.files > 0 && <label className="check-all" aria-busy={list.loading}><span className="check"><input type="checkbox" checked={here.all}
+          {!pickFolder && here.files > 0 && <label className="check-all" aria-busy={list.loading}><span className="check"><input type="checkbox" checked={here.all}
             ref={el => { if (el) el.indeterminate = here.some; }}
             disabled={list.loading} onChange={e => tickAll(e.target.checked)} /><span /></span>Chọn tất cả{search ? '' : ' trong thư mục'}</label>}
         </div>
@@ -211,7 +220,9 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
                   <span className="tmeta">{[mediaLabel(it), sizeLabel(it.size), rowNote(it)].filter(Boolean).join(' · ')}</span></span>
               </label>
             </li>)}
-          {place && !list.loading && !list.error && !list.items.length && <li className="drive-empty">{search ? 'Không có tệp nào khớp.' : 'Thư mục trống.'}</li>}
+          {place && !list.loading && !list.error && !list.items.length && <li className="drive-empty">{pickFolder
+            ? (search ? 'Không có thư mục nào khớp.' : 'Không có thư mục con. Bấm nút bên dưới để đưa tệp vào đây.')
+            : search ? 'Không có tệp nào khớp.' : 'Thư mục trống.'}</li>}
           {place && list.loading && <li className="drive-empty" role="status">Đang tải…</li>}
           {list.error && <li className="drive-empty"><span className="music-error" role="alert">{list.error}</span>
             <button type="button" className="btn press" onClick={() => load(list.items.length && list.next && list.errorCode !== 'gdrive_bad_request' ? list.next : '')}>Thử lại</button></li>}
@@ -219,16 +230,24 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
             <button type="button" className="btn press" onClick={() => load(list.next)}>Tải thêm</button></li>}
         </ul>
       </div>
-      <div className="drive-count-row">
+      {pickFolder ? <div className="drive-count-row">
+        <div className="drive-count" aria-live="polite">
+          {plan.lines.map(l => <p key={l.text} className={l.error ? 'music-error' : 'tmeta'}>{l.text}</p>)}
+          {!plan.lines.length && place && <p className="tmeta">Tệp sẽ vào thư mục đang mở; thư mục con cùng tên được tạo cho mỗi thư mục của app.</p>}
+          {plan.note && <p className="music-error">{plan.note}</p>}
+        </div>
+        {place && (destination.defaults?.image?.name || destination.defaults?.video?.name)
+          && <button type="button" className="btn press drive-clear" onClick={() => go(null)}>Dùng thư mục mặc định</button>}
+      </div> : <div className="drive-count-row">
         <p className="tmeta drive-count" aria-live="polite">{selecting ? 'Đang chọn tất cả tệp trong thư mục…' : choice.count
           ? 'Đã chọn ' + choice.count + ' tệp' + (choice.videos ? ', có ' + choice.videos + ' video: bước sau chọn nhạc để lồng hoặc chỉ tách tiếng.' : '.')
           : 'Chưa chọn tệp nào. Lựa chọn được giữ khi đổi thư mục.'}</p>
         {choice.count > 0 && !selecting && <button type="button" className="btn press drive-clear" onClick={() => setSel(emptySelection())}>Bỏ chọn hết</button>}
-      </div>
-      {choice.tooMany && <p className="music-error" role="alert">Mỗi lần nhập tối đa {maxFiles} tệp, hãy bỏ chọn bớt.</p>}
+      </div>}
+      {!pickFolder && choice.tooMany && <p className="music-error" role="alert">Mỗi lần nhập tối đa {maxFiles} tệp, hãy bỏ chọn bớt.</p>}
       {error && <p className="music-error" role="alert">{error}</p>}
     </div>
     <div className="modal-actions"><button type="button" className="btn press" onClick={onCancel}>Đóng</button>
-      <button className="btn primary press" disabled={!ready}>{busy ? 'Đang gửi…' : selecting ? 'Đang chọn…' : importLabel(choice)}</button></div>
+      <button className="btn primary press" disabled={!ready}>{pickFolder ? plan.label : busy ? 'Đang gửi…' : selecting ? 'Đang chọn…' : importLabel(choice)}</button></div>
   </form>;
 }
