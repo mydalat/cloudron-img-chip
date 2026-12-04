@@ -47,6 +47,10 @@ jobs:
           python-version: '3.12'
       - name: Backend tests (pytest, moto S3, real library on pinned upstream samples)
         run: |
+          if [ ! -x /usr/bin/ffmpeg ] || [ ! -x /usr/bin/ffprobe ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
           python -m venv /tmp/venv
           /tmp/venv/bin/pip install -q --no-deps -r server/requirements.lock -r server/requirements-dev.lock
           /tmp/venv/bin/python -m pytest -q -p no:cacheprovider tests
