@@ -4,6 +4,7 @@ import { ready, request, upload } from './api.js';
 import { mediaAccept, mediaInfo, progressPercent, splitMediaBatch } from './media.js';
 import { MusicForm } from './music-form.jsx';
 import { DriveForm } from './drive-form.jsx';
+import { Segmented } from './segmented.jsx';
 import { MediaPlayer } from './media-player.jsx';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
 import { liveTabs, openTab } from './tab.js';
@@ -306,7 +307,7 @@ export default function App() {
   // Google Drive: the server downloads each chosen file and queues it as if it had been uploaded here.
   async function importDrive(folderId, choice, fields = {}) {
     const { jobs, skipped } = await request('folders/' + encodeURIComponent(folderId) + '/drive/import', 'POST',
-      { url: choice.url, file_ids: choice.file_ids, ...fields });
+      { source: choice.source, url: choice.url, file_ids: choice.file_ids, ...fields });
     for (const job of jobs) library.accept(job);
     toast('Đã nhận ' + jobs.length + ' tệp từ Google Drive' + (skipped.length ? ', bỏ qua ' + skipped.length + ' tệp không hỗ trợ' : ''));
     refresh();
@@ -442,7 +443,7 @@ export default function App() {
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
               loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
               onBack={() => setOpenId(null)} onUpload={files => chooseFiles(openId, files)}
-              onDrive={status?.gdrive_enabled && status?.s3_configured ? () => setDriveFolder(openId) : null}
+              onDrive={(status?.gdrive_enabled || status?.gdrive_sa_enabled) && status?.s3_configured ? () => setDriveFolder(openId) : null}
               isMusic={openId === status?.music_folder_id} onLink={openId === status?.music_folder_id && status?.ytdlp_enabled
                 ? () => setMusicDialogs(prev => [...prev, { key: uid(), mode: 'link', folderId: openId }]) : null} refresh={refresh} toast={toast}
               onDeleteFolder={() => deleteFolders([openFolder.id])} folderDeleting={deletingIds.has(openFolder.id)} />
@@ -460,7 +461,7 @@ export default function App() {
           destinationName={folders.find(f => f.id === dialog.folderId)?.name} onComplete={useMusic} onCancel={closeMusic} />
       </Overlay>)}
       {driveFolder && !dialog && toBody(<Overlay key={'drive-' + driveFolder} className="music-overlay" label="Tải từ Google Drive" onCancel={() => setDriveFolder(null)}>
-        <DriveForm folderId={driveFolder} folderName={folders.find(f => f.id === driveFolder)?.name || ''} onChoose={chooseDrive} onCancel={() => setDriveFolder(null)} />
+        <DriveForm linkEnabled={!!status?.gdrive_enabled} sharedEnabled={!!status?.gdrive_sa_enabled} folderId={driveFolder} folderName={folders.find(f => f.id === driveFolder)?.name || ''} onChoose={chooseDrive} onCancel={() => setDriveFolder(null)} />
       </Overlay>)}
       <Toasts toasts={toasts} />
     </div>
@@ -492,29 +493,6 @@ function UnsentNotice({ unsent, maybe, folders, musicFolderId, loaded, onPick, o
       </div>
       <button className="btn press" onClick={onDismiss}>Bỏ qua</button>
     </section>
-  );
-}
-
-function Segmented({ value, onChange, options, label, small }) {
-  const idx = options.findIndex((o) => o.value === value);
-  const onKeyDown = (e) => {
-    const last = options.length - 1;
-    const next = { ArrowRight: idx === last ? 0 : idx + 1, ArrowLeft: idx === 0 ? last : idx - 1, Home: 0, End: last }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    onChange(options[next].value);
-    e.currentTarget.querySelectorAll('[role="tab"]')[next].focus();
-  };
-  return (
-    <div className={'seg' + (small ? ' small' : '')} role="tablist" aria-label={label} style={{ '--n': options.length }} onKeyDown={onKeyDown}>
-      <span className="seg-pill" style={{ transform: `translateX(${idx * 100}%)` }} />
-      {options.map((o) => (
-        <button key={o.value} role="tab" aria-selected={o.value === value} tabIndex={o.value === value ? 0 : -1}
-          aria-label={o.ariaLabel} className="seg-btn press" onClick={() => onChange(o.value)}>
-          {o.label}{o.badge ? <span className="seg-badge">{o.badge}</span> : null}
-        </button>
-      ))}
-    </div>
   );
 }
 

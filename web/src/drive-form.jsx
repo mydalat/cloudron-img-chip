@@ -1,16 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from './api.js';
-import { choiceState, cleanLink, initialChoice, mediaLabel, rowNote, submitLabel } from './drive.js';
+import { choiceState, cleanLink, initialChoice, mediaLabel, rowNote, sizeLabel as size, submitLabel } from './drive.js';
+import { Segmented } from './segmented.jsx';
+import { SharedDrivePicker } from './shared-drive-picker.jsx';
 
-function size(n) {
-  if (n == null) return '';
-  if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
-  return (n / 1024 / 1024).toFixed(1) + ' MB';
+const TABS = [{ value: 'link', label: 'Dán link' }, { value: 'shared', label: 'Shared Drive' }];
+
+// «Từ Google Drive»: a public link (API key) or the Shared Drives shared with the app's service account. A source the
+// server is not configured for says so instead of its form.
+export function DriveForm({ linkEnabled, sharedEnabled, ...props }) {
+  const [tab, setTab] = useState(linkEnabled || !sharedEnabled ? 'link' : 'shared');
+  const enabled = tab === 'link' ? linkEnabled : sharedEnabled;
+  return <div className={'modal music-form drive-form' + (tab === 'shared' ? ' drive-shared' : '')}>
+    <h2>Tải từ Google Drive</h2>
+    <Segmented label="Nguồn Google Drive" value={tab} onChange={setTab} options={TABS} />
+    {!enabled ? <div className="drive-pane">
+      <div className="music-body"><p className="tmeta drive-off" role="status">{tab === 'link' ? 'Chưa cấu hình link Google Drive.' : 'Chưa cấu hình Shared Drive.'}</p></div>
+      <div className="modal-actions"><button type="button" className="btn press" onClick={props.onCancel}>Đóng</button></div>
+    </div> : tab === 'link' ? <LinkForm {...props} /> : <SharedDrivePicker {...props} />}
+  </div>;
 }
 
 // Paste a public Drive link, look at what it holds, choose, then hand the choice to the app (which asks for music when
 // videos are in it). Nothing is downloaded by the browser: the server fetches each file.
-export function DriveForm({ folderId, folderName, onChoose, onCancel }) {
+function LinkForm({ folderId, folderName, onChoose, onCancel }) {
   const [url, setUrl] = useState('');
   const [listing, setListing] = useState(null);
   const [chosen, setChosen] = useState(new Set());
@@ -53,8 +66,7 @@ export function DriveForm({ folderId, folderName, onChoose, onCancel }) {
 
   const toggle = id => setChosen(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const single = listing?.kind === 'file' ? listing.items[0] : null;
-  return <form className="modal music-form drive-form" noValidate aria-busy={busy} onSubmit={e => { e.preventDefault(); submit(); }}>
-    <h2>Tải từ Google Drive</h2>
+  return <form className="drive-pane" noValidate aria-busy={busy} onSubmit={e => { e.preventDefault(); submit(); }}>
     <div className="music-body">
       <fieldset disabled={busy}>
         <label>Link tệp hoặc thư mục<input type="url" inputMode="url" autoFocus placeholder="https://drive.google.com/…" value={url}

@@ -20,6 +20,12 @@ export function choiceState(listing, chosen) {
   };
 }
 
+export function sizeLabel(n) {
+  if (n == null) return '';
+  if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+
 export function submitLabel(state) {
   return state.count ? 'Tải ' + state.count + ' tệp' : 'Chưa chọn tệp';
 }
