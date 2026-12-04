@@ -11,6 +11,10 @@ Gói [Cloudron](https://cloudron.io) cho một công cụ nội bộ gỡ dấu 
   `env.sh`. Thiếu key thì app vẫn chạy và báo «Chưa cấu hình S3».
 - Tải từ Google Drive (tuỳ chọn): đặt key Google Drive API bằng `cloudron env set --app <tên miền app> GDRIVE_API_KEY=…`. Thiếu key thì
   lựa chọn «Từ Google Drive» không hiện. `GDRIVE_MAX_FILES` trong `env.sh` giới hạn số tệp mỗi lần nhập (mặc định 200).
+- Lên Drive (tuỳ chọn): khi có service account (`GDRIVE_SA_JSON_B64`), nút «Lên Drive» đưa tệp đã xử lý vào một thư mục của Shared Drive
+  mà tài khoản đó có quyền **Người đóng góp** trở lên. Thư mục mặc định cho ảnh và cho video (nhạc theo video) đặt bằng
+  `GDRIVE_UPLOAD_IMAGE_FOLDER_ID` và `GDRIVE_UPLOAD_VIDEO_FOLDER_ID`; để trống thì mỗi lần gửi phải chọn thư mục. App không sửa, không xoá
+  gì đã có trên Drive: tệp trùng tên và trùng nội dung được bỏ qua, trùng tên khác nội dung thì thêm hậu tố ` (1)`.
 - Repo và image là public: không secret nào trong repo, image hay CI. Bật hook gitleaks trước commit đầu tiên:
   `git config core.hooksPath .githooks`.
 

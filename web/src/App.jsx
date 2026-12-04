@@ -977,7 +977,7 @@ function QueueView({ jobs, folders, musicFolderId, onRetry, onClear }) {
       <div className="section-head">
         <div>
           <h1>Hàng chờ</h1>
-          <p className="muted">{active.length ? `${active.length} tệp đang chờ hoặc đang xử lý` : jobs.length ? 'Có tệp cần tải lại' : 'Mọi tệp đã xử lý xong'}</p>
+          <p className="muted">{active.length ? `${active.length} tệp đang chờ hoặc đang xử lý` : jobs.length ? (jobs.every(j => j.kind === 'drive_up') ? 'Có tệp chưa lên được Drive' : 'Có tệp cần tải lại') : 'Mọi tệp đã xử lý xong'}</p>
         </div>
       </div>
       {!jobs.length ? (

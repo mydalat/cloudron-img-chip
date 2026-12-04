@@ -233,7 +233,8 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel, destination })
       {pickFolder ? <div className="drive-count-row">
         <div className="drive-count" aria-live="polite">
           {plan.lines.map(l => <p key={l.text} className={l.error ? 'music-error' : 'tmeta'}>{l.text}</p>)}
-          {!plan.lines.length && place && <p className="tmeta">Tệp sẽ vào thư mục đang mở; thư mục con cùng tên được tạo cho mỗi thư mục của app.</p>}
+          {!plan.lines.length && place && <p className="tmeta">{destination.kinds ? 'Tệp sẽ vào thư mục đang mở.'
+            : 'Tệp sẽ vào thư mục đang mở, trong một thư mục con cùng tên với mỗi thư mục của app.'}</p>}
           {plan.note && <p className="music-error">{plan.note}</p>}
         </div>
         {place && (destination.defaults?.image?.name || destination.defaults?.video?.name)

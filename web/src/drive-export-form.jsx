@@ -17,7 +17,7 @@ export function DriveExportForm({ count, kinds, max, hasDefaults, onSend, onCanc
     });
     return () => controller.abort();
   }, [hasDefaults]);
-  return <div className="modal music-form drive-form drive-shared">
+  return <div className="modal music-form drive-form drive-shared drive-export">
     <h2>Đưa {count} tệp lên Google Drive</h2>
     <SharedDrivePicker destination={{ count, kinds, defaults, max, onSend }} onCancel={onCancel} />
   </div>;

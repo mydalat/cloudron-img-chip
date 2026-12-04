@@ -523,6 +523,11 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .drive-count { margin: 0; }
 .drive-count-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .drive-count-row .drive-clear { flex-shrink: 0; min-height: 44px; }
+/* «Lên Drive»: the main button names a folder, so it wraps onto a second line rather than cutting the name. */
+.drive-export .modal-actions .btn.primary { white-space: normal; height: auto; min-height: 44px; padding-block: 6px; line-height: 1.25; text-align: center; }
+.drive-export .drive-count-row { flex-wrap: wrap; }
+.drive-export .drive-count { flex: 1 1 220px; min-width: 0; }
+.drive-export .drive-count p { margin: 0; }
 @media (hover: hover) and (pointer: fine) { .drive-open:hover, .drive-crumbs button:hover { background: var(--tile); } }
 .drive-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }
 .drive-title { font-weight: 700; min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

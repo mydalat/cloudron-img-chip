@@ -10,4 +10,6 @@ Optional: importing from public Google Drive links needs a Google Drive API key 
 cloudron env set --app $CLOUDRON-APP-DOMAIN GDRIVE_API_KEY=<api key>
 ```
 
+Optional: the Shared Drive service account (`GDRIVE_SA_JSON_B64`) imports with Viewer access; sending files up with «Lên Drive» needs Contributor on the target Shared Drive. Default upload folders are set in `/app/data/env.sh`.
+
 Non-secret settings (endpoint, bucket, limits) live in `/app/data/env.sh`. Restart the app after editing it.
