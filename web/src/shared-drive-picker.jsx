@@ -11,10 +11,11 @@ const DriveIcon = Svg(<path d="M7 18h10.5a4 4 0 0 0 .4-7.98A6 6 0 0 0 6.2 9.2 4.
 const FileIcon = Svg(<><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></>);
 
 function Thumb({ item }) {
+  const [broken, setBroken] = useState(false);
   const Icon = item.media === 'folder' ? FolderIcon : FileIcon;
   return <span className="drive-thumb" aria-hidden="true"><Icon />
-    {item.thumb && <img src={'/api/drive/thumb/' + encodeURIComponent(item.id)} alt="" width="40" height="40" loading="lazy" decoding="async"
-      onError={e => e.currentTarget.remove()} />}
+    {item.thumb && !broken && <img src={'/api/drive/thumb/' + encodeURIComponent(item.id)} alt="" width="40" height="40" loading="lazy"
+      decoding="async" onError={() => setBroken(true)} />}
   </span>;
 }
 
@@ -23,7 +24,9 @@ function Thumb({ item }) {
 export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
   const [drives, setDrives] = useState(null);
   const [maxFiles, setMaxFiles] = useState(Infinity);
-  const [place, setPlace] = useState(null); // null: the list of drives; else { drive: {id, name}, folder: '' | id }
+  // null: the list of drives; else { drive: {id, name}, folder: '' | id, trail: the folders above and including it, or
+  // null when opened from a search (the server's breadcrumb fills it in) }
+  const [place, setPlace] = useState(null);
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   const [list, setList] = useState({ items: [], next: '', crumbs: [], loading: false, error: '' });
@@ -57,12 +60,13 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
     loader.current?.abort();
     const controller = new AbortController();
     loader.current = controller;
-    setList(prev => ({ ...(page ? prev : { items: [], next: '', crumbs: prev.crumbs }), loading: true, error: '' }));
+    setList(prev => ({ ...(page ? prev : { items: [], next: '', crumbs: [] }), loading: true, error: '' }));
     try {
       const data = await request(listPath({ drive: place.drive.id, folder: place.folder, query: search, page, into: folderId }),
         'GET', undefined, controller.signal);
       setList(prev => ({ items: page ? appendPage(prev.items, data.items) : data.items, next: data.next,
         crumbs: page || search ? prev.crumbs : data.breadcrumb, loading: false, error: '' }));
+      if (!page && !search && !place.trail) setPlace(p => (p === place ? { ...p, trail: data.breadcrumb } : p));
     } catch (err) {
       if (!controller.signal.aborted) setList(prev => ({ ...prev, loading: false, error: err.message }));
     }
@@ -72,7 +76,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
     if (!place) { loader.current?.abort(); setList({ items: [], next: '', crumbs: [], loading: false, error: '' }); return; }
     scroller.current?.scrollTo?.(0, 0);
     load('');
-  }, [place, search]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [place?.drive.id, place?.folder, search]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The next page loads when its marker scrolls into view (the «Tải thêm» button does the same by keyboard).
   useEffect(() => {
@@ -95,7 +99,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
   useEffect(() => {
     const nav = crumbs.current;
     if (nav) nav.scrollLeft = nav.scrollWidth;
-  }, [place, search, list.crumbs]);
+  }, [place, search]);
 
   function go(next) {
     moved.current = true;
@@ -104,12 +108,15 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
     setPlace(next);
   }
 
+  const trail = place?.trail || [];
+  // Into a folder of the list: its trail is known at once (no waiting for the server, back is never a level off).
+  const open = folder => go({ drive: place.drive, folder: folder.id, trail: search ? null : [...trail, { id: folder.id, name: folder.name }] });
+  const toCrumb = i => go({ drive: place.drive, folder: i < 0 ? '' : trail[i].id, trail: trail.slice(0, i + 1) });
+
   function up() {
     if (search || query) { setQuery(''); setSearch(''); return; }
-    if (place?.folder) {
-      const parent = list.crumbs.length > 1 ? list.crumbs[list.crumbs.length - 2].id : '';
-      go({ ...place, folder: parent });
-    } else go(null);
+    if (place?.folder) toCrumb(trail.length - 2);
+    else go(null);
   }
 
   async function submit() {
@@ -123,7 +130,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
     }
   }
 
-  const where = !place ? 'Chọn một Shared Drive' : search ? 'Kết quả tìm «' + search + '»' : list.crumbs.at(-1)?.name || place.drive.name;
+  const where = !place ? 'Chọn một Shared Drive' : search ? 'Kết quả tìm «' + search + '»' : (place.folder && trail.at(-1)?.name) || place.drive.name;
   return <form className="drive-pane" noValidate aria-busy={busy} onSubmit={e => { e.preventDefault(); submit(); }}>
     <div className="music-body drive-browse">
       {place && <div className="drive-bar">
@@ -131,10 +138,10 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
           aria-label={search || query ? 'Bỏ tìm kiếm' : 'Lên một cấp'}><BackIcon /></button>
         <nav className="drive-crumbs" ref={crumbs} aria-label="Vị trí trong Shared Drive"><ol>
           <li><button type="button" onClick={() => go(null)}>Shared Drive</button></li>
-          {<li>{place.folder || search ? <button type="button" onClick={() => go({ drive: place.drive, folder: '' })}>{place.drive.name}</button>
-            : <span aria-current="location">{place.drive.name}</span>}</li>}
-          {!search && place.folder && list.crumbs.map((c, i) => <li key={c.id}>{i < list.crumbs.length - 1
-            ? <button type="button" onClick={() => go({ drive: place.drive, folder: c.id })}>{c.name}</button>
+          <li>{place.folder || search ? <button type="button" onClick={() => toCrumb(-1)}>{place.drive.name}</button>
+            : <span aria-current="location">{place.drive.name}</span>}</li>
+          {!search && place.folder && trail.map((c, i) => <li key={c.id}>{i < trail.length - 1
+            ? <button type="button" onClick={() => toCrumb(i)}>{c.name}</button>
             : <span aria-current="location">{c.name}</span>}</li>)}
           {search && <li><span aria-current="location">Tìm «{search}»</span></li>}
         </ol></nav>
@@ -153,7 +160,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
           {!place && drives === null && <li className="drive-empty" role="status">Đang tải danh sách Shared Drive…</li>}
           {!place && drives?.length === 0 && !error && <li className="drive-empty">Chưa có Shared Drive nào được chia sẻ cho app.</li>}
           {!place && drives?.map(d => <li key={d.id} className="drive-row">
-            <button type="button" className="drive-open" onClick={() => go({ drive: d, folder: '' })}>
+            <button type="button" className="drive-open" onClick={() => go({ drive: d, folder: '', trail: [] })}>
               <span className="drive-thumb" aria-hidden="true"><DriveIcon /></span>
               <span className="drive-name"><span className="drive-file" title={d.name}>{d.name}</span><span className="tmeta">Shared Drive</span></span>
               <NextIcon />
@@ -161,7 +168,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
           </li>)}
           {place && list.items.map(it => it.media === 'folder'
             ? <li key={it.id} className="drive-row">
-              <button type="button" className="drive-open" onClick={() => go({ drive: place.drive, folder: it.id })}>
+              <button type="button" className="drive-open" onClick={() => open(it)}>
                 <Thumb item={it} />
                 <span className="drive-name"><span className="drive-file" title={it.name}>{it.name}</span><span className="tmeta">Thư mục</span></span>
                 <NextIcon />
