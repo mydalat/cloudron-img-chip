@@ -189,6 +189,7 @@ def create_app(
             fetch_fn=fetch_gdrive,
         )
         state["queue"] = queue
+        await queue.kick()  # Drive files queued again by on_startup
         publish_status()
         log.info("img.chip %s: %d slots (%d MB, %d CPUs), s3 %s, %d unfinished jobs failed at start-up",
                  VERSION, res.slots, res.mem_mb, res.cpus, "configured" if storage else "not configured", failed)
@@ -548,9 +549,11 @@ def create_app(
         if len(chosen) > s.gdrive_max_files:
             raise ApiError(422, "gdrive_too_many", f"Mỗi lần nhập tối đa {s.gdrive_max_files} tệp, hãy chọn bớt.")
         music: dict[str, Any] = {k: v for k in ("music_item_id", "music_job_id") if (v := getattr(body, k))}
+        music_folder_id = None
         if music:
             start = inputs.music_start({"music_start_s": body.music_start_s or 0})
-            inputs.choose_music(state["db"], ensure_music()["id"], music, start)
+            music_folder_id = ensure_music()["id"]
+            inputs.choose_music(state["db"], music_folder_id, music, start)
             music["music_start_s"] = start
         jobs = []
         for row in chosen:
@@ -561,18 +564,28 @@ def create_app(
             jobs.append(job)
         check_space(sum(j["params"]["reserve"] for j in jobs))
         db, q = state["db"], state["queue"]
-        with contextlib.ExitStack() as scratch:
-            for job in jobs:
-                new_job_dir(job, scratch)
-            with receiving_lock:
-                if folder_id in deleting:
-                    raise FOLDER_GONE
-                try:
-                    for job in jobs:
-                        db.register_jobs(job)
-                except FolderMissing:
-                    raise FOLDER_GONE from None
-            scratch.pop_all()
+
+        def register() -> None:
+            with contextlib.ExitStack() as scratch:
+                for job in jobs:
+                    new_job_dir(job, scratch)
+                # Same guards as submit_checked: the batch's music must not be deleted between the check and the queue.
+                with receiving_lock:
+                    if folder_id in deleting:
+                        raise FOLDER_GONE
+                    if music_folder_id and music_folder_id in deleting:
+                        raise ApiError(409, "folder_busy", "Thư mục nhạc đang được xoá.")
+                    item_id = music.get("music_item_id")
+                    if item_id and (item_id in deleting_items or not db.get_items([item_id])):
+                        raise ApiError(404, "music_item_not_found", "Bài nhạc không còn.")
+                    try:
+                        for job in jobs:
+                            db.register_jobs(job)
+                    except FolderMissing:
+                        raise FOLDER_GONE from None
+                scratch.pop_all()
+
+        await run_in_threadpool(register)
         await q.kick()
         views = [q.view(j["id"]) for j in jobs]
         for view in views:

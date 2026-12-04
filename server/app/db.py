@@ -219,9 +219,11 @@ class Database:
         if not item_ids:
             return False
         with self.connect() as conn:
-            rows = conn.execute("""SELECT json_extract(j.params, '$.music_item_id'), p.item_id
-                FROM jobs j LEFT JOIN jobs p ON p.id = j.depends_on
-                WHERE j.kind = 'video' AND j.status IN ('queued','processing','uploading')""")
+            # Drive files still downloading carry the batch's music choice under params.music.
+            rows = conn.execute("""SELECT COALESCE(json_extract(j.params, '$.music_item_id'),
+                                                   json_extract(j.params, '$.music.music_item_id')), p.item_id
+                FROM jobs j LEFT JOIN jobs p ON p.id = COALESCE(j.depends_on, json_extract(j.params, '$.music.music_job_id'))
+                WHERE j.kind IN ('video', 'gdrive') AND j.status IN ('queued','processing','uploading')""")
             ids = set(item_ids)
             return any(direct in ids or parent in ids for direct, parent in rows)
 
@@ -426,10 +428,20 @@ class Database:
             return conn.execute("""SELECT COALESCE(SUM(json_extract(params,'$.reserve')),0) FROM jobs
                                 WHERE status IN ('queued','processing','uploading')""").fetchone()[0]
 
+    def requeue_drive_jobs(self) -> list[str]:
+        """Drive files not yet downloaded need nothing from scratch but their Drive id: queue them again after a restart."""
+        with self.tx() as conn:
+            ids = [r[0] for r in conn.execute(
+                f"SELECT id FROM jobs WHERE kind = 'gdrive' AND status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)]
+            conn.executemany("""UPDATE jobs SET status='queued', stage=NULL, progress=NULL, started_at=NULL,
+                                revision=revision+1 WHERE id=?""", [(i,) for i in ids])
+            return ids
+
     def fail_active_jobs(self, message: str) -> int:
         with self.tx() as conn:
             cur = conn.execute(
-                f"UPDATE jobs SET status = 'error', error = ?, finished_at = ? WHERE status IN ({','.join('?' * len(ACTIVE))})",
+                f"UPDATE jobs SET status = 'error', error = ?, finished_at = ? WHERE kind != 'gdrive' "
+                f"AND status IN ({','.join('?' * len(ACTIVE))})",
                 (message, now(), *ACTIVE),
             )
             # Startup clears every scratch file, including retry sources from failed link imports.

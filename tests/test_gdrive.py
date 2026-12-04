@@ -361,3 +361,47 @@ def test_vetted_connection_refuses_internal_addresses(monkeypatch):
     conn = gdrive._VettedHTTPS("www.googleapis.com", 443, timeout=1)
     with pytest.raises(OSError, match="destination rejected"):
         conn.connect()
+
+
+def test_drive_errors_are_raised_as_new_instances():
+    drive = gdrive.Drive(FAKE_KEY, lambda url, headers: error(500, "backendError"))
+    caught = []
+    for _ in range(3):
+        with pytest.raises(gdrive.DriveError) as info:
+            drive.metadata("abcdefghij12")
+        caught.append(info.value)
+    assert len({id(e) for e in caught}) == 3 and gdrive.UNAVAILABLE.__traceback__ is None
+    assert all(e.code == "gdrive_unavailable" for e in caught)
+
+
+def drive_row(db, folder_id, status="queued", music=None):
+    from app.db import now
+    job = {"id": f"j_{status}_{len(music or {})}", "folder_id": folder_id, "name": "v.mp4", "size": 1, "megapixels": 0,
+           "weight": 1, "ext": "media", "created_at": now(), "kind": "gdrive",
+           "params": {"gdrive_id": "vid-AAAAAAAAAA", "gdrive_url": FOLDER_URL, "music": music or {}}}
+    db.insert_job(job)
+    db.update_job(job["id"], status=status)
+    return job["id"]
+
+
+def test_queued_drive_files_hold_their_music(tmp_path):
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    f = db.create_folder("A", "happy")
+    drive_row(db, f["id"], music={"music_item_id": "i_track"})
+    assert db.pending_music(["i_track"]) and not db.pending_music(["i_other"])
+
+
+def test_restart_queues_drive_downloads_again(tmp_path):
+    from app.housekeeping import on_startup
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    f = db.create_folder("A", "happy")
+    waiting, downloading = drive_row(db, f["id"]), drive_row(db, f["id"], "processing", {"music_item_id": "i_t"})
+    scratch = tmp_path / "scratch"
+    (scratch / downloading).mkdir(parents=True)
+    (scratch / downloading / "upload").write_bytes(b"partial")
+    assert on_startup(db, scratch) == 0
+    assert {db.get_job(j)["status"] for j in (waiting, downloading)} == {"queued"}
+    assert sorted(p.name for p in scratch.iterdir()) == sorted([waiting, downloading])
+    assert not any((scratch / downloading).iterdir())

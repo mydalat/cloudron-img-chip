@@ -1,6 +1,7 @@
 """Scratch-area cleanup.
 
-At start-up nothing can still be running, so unfinished jobs become errors and the whole scratch area is emptied.
+At start-up nothing can still be running, so unfinished jobs become errors and the whole scratch area is emptied;
+Google Drive files not yet downloaded are queued again instead, with an empty job directory.
 `python -m app.housekeeping` (Cloudron scheduler, hourly) and the app's own hourly task remove job directories older
 than an hour, except active jobs, incoming uploads and failed link imports whose retry window remains open.
 """
@@ -21,10 +22,13 @@ MAX_AGE_SECONDS = 3600
 
 
 def on_startup(db: Database, tmp_dir: Path) -> int:
+    drive = db.requeue_drive_jobs()
     failed = db.fail_active_jobs(RESTART_MESSAGE)
     tmp_dir.mkdir(parents=True, exist_ok=True)
     for child in tmp_dir.iterdir():
         _remove(child)
+    for job_id in drive:
+        (tmp_dir / job_id).mkdir()
     return failed
 
 

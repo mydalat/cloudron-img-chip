@@ -51,6 +51,10 @@ class DriveError(Exception):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
 
+    def fresh(self) -> "DriveError":
+        """A new instance to raise: re-raising a shared module-level exception chains tracebacks across requests."""
+        return DriveError(self.status, self.code, self.message)
+
 
 UNSUPPORTED = DriveError(422, "gdrive_link_unsupported",
                          "Chỉ nhận link tệp hoặc thư mục Google Drive (drive.google.com) đặt «Bất kỳ ai có đường liên kết».")
@@ -74,15 +78,15 @@ class Link:
 def parse_link(url: Any) -> Link:
     """drive.google.com/file/d/{id}/…, open?id=, uc?id=, drive/folders/{id}, drive/u/N/folders/{id}; resourcekey kept."""
     if not isinstance(url, str) or len(url) > 2048 or any(c.isspace() or ord(c) < 32 or c == "\\" for c in url.strip()):
-        raise UNSUPPORTED
+        raise UNSUPPORTED.fresh()
     try:
         parts = urlsplit(url.strip())
         port = parts.port
     except ValueError:
-        raise UNSUPPORTED from None
+        raise UNSUPPORTED.fresh() from None
     host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme not in ("https", "http") or parts.username is not None or port not in (None, 443) or host != "drive.google.com":
-        raise UNSUPPORTED
+        raise UNSUPPORTED.fresh()
     query = dict(parse_qsl(parts.query, max_num_fields=32))
     segments = [s for s in parts.path.split("/") if s]
     kind = file_id = None
@@ -97,10 +101,10 @@ def parse_link(url: Any) -> Link:
         if segments[:1] == ["drive"] and len(rest) >= 2 and rest[0] == "folders":
             kind, file_id = "folder", rest[1]
     if not kind or not file_id or not _ID.fullmatch(file_id):
-        raise UNSUPPORTED
+        raise UNSUPPORTED.fresh()
     key = query.get("resourcekey")
     if key is not None and not _RESOURCE_KEY.fullmatch(key):
-        raise UNSUPPORTED
+        raise UNSUPPORTED.fresh()
     path = f"/file/d/{file_id}/view" if kind == "file" else f"/drive/folders/{file_id}"
     return Link(kind, file_id, key, "https://drive.google.com" + path + (f"?resourcekey={key}" if key else ""))
 
@@ -145,7 +149,7 @@ def classify(entry: dict, *, music_folder: bool, limits: dict[str, int]) -> dict
         elif size == 0:
             reason = "Tệp rỗng."
     return {"id": str(entry.get("id") or ""), "name": str(entry.get("name") or ""), "size": size, "mime": mime,
-            "media": media, "resource_key": entry.get("resourceKey") or None, "supported": reason is None,
+            "media": media, "resource_key": rk if isinstance(rk := entry.get("resourceKey"), str) and _RESOURCE_KEY.fullmatch(rk) else None, "supported": reason is None,
             "reason": reason, "code": code or ("unsupported_media" if reason else None)}
 
 
@@ -223,7 +227,7 @@ class Drive:
         for _ in range(MAX_REDIRECTS + 1):
             if not _allowed(url):
                 log.warning("gdrive redirect refused: %s", safe_url(url))
-                raise UNAVAILABLE
+                raise UNAVAILABLE.fresh()
             headers = {"X-Goog-Api-Key": self._key} if urlsplit(url).hostname == API_HOST else {}
             if resource_keys:
                 headers["X-Goog-Drive-Resource-Keys"] = resource_keys
@@ -231,7 +235,7 @@ class Drive:
                 response = self._transport(url, headers)
             except (OSError, http.client.HTTPException) as exc:
                 log.warning("gdrive request failed: %s %s", safe_url(url), type(exc).__name__)
-                raise UNAVAILABLE from None
+                raise UNAVAILABLE.fresh() from None
             if response.status in (301, 302, 303, 307, 308):
                 location = response.getheader("Location") or ""
                 response.close()
@@ -241,7 +245,7 @@ class Drive:
                 return response
             raise self._error(response, url)
         log.warning("gdrive: too many redirects")
-        raise UNAVAILABLE
+        raise UNAVAILABLE.fresh()
 
     def _error(self, response: Response, url: str) -> DriveError:
         try:
@@ -257,23 +261,23 @@ class Drive:
         reasons.add(str(error.get("status") or ""))
         log.warning("gdrive %s: HTTP %d %s", safe_url(url), response.status, self.redact(",".join(sorted(r for r in reasons if r))))
         if response.status == 429 or reasons & _QUOTA_REASONS:
-            return QUOTA
+            return QUOTA.fresh()
         if reasons & _KEY_REASONS or (response.status == 400 and "badRequest" not in reasons):
-            return KEY_REFUSED
+            return KEY_REFUSED.fresh()
         if response.status in (401, 403, 404):
-            return NOT_PUBLIC
-        return UNAVAILABLE
+            return NOT_PUBLIC.fresh()
+        return UNAVAILABLE.fresh()
 
     def _json(self, path: str, params: dict[str, str], keys: dict[str, str | None]) -> dict:
         response = self._open(path, params, keys)
         try:
             data = json.loads(response.read(8 * 1024 * 1024))
         except (ValueError, OSError, http.client.HTTPException):
-            raise UNAVAILABLE from None
+            raise UNAVAILABLE.fresh() from None
         finally:
             response.close()
         if not isinstance(data, dict):
-            raise UNAVAILABLE
+            raise UNAVAILABLE.fresh()
         return data
 
     def metadata(self, file_id: str, resource_key: str | None = None) -> dict:
@@ -307,19 +311,19 @@ class Drive:
             with dest.open("wb") as out:
                 while True:
                     if stop is not None and stop.is_set():
-                        raise UNAVAILABLE
+                        raise UNAVAILABLE.fresh()
                     if deadline is not None and time.monotonic() > deadline:
-                        raise TIMEOUT
+                        raise TIMEOUT.fresh()
                     try:
                         chunk = response.read(CHUNK)
                     except (OSError, http.client.HTTPException) as exc:
                         log.warning("gdrive download interrupted: %s", type(exc).__name__)
-                        raise UNAVAILABLE from None
+                        raise UNAVAILABLE.fresh() from None
                     if not chunk:
                         break
                     count += len(chunk)
                     if count > limit:
-                        raise TOO_LARGE
+                        raise TOO_LARGE.fresh()
                     out.write(chunk)
                     if progress:
                         progress(count)
