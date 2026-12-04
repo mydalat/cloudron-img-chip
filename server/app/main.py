@@ -505,7 +505,7 @@ def create_app(
         if not folder or folder["id"] != folder_id:
             return False
         with state["db"].connect() as conn:
-            return conn.execute("""SELECT 1 FROM jobs WHERE kind='video' AND
+            return conn.execute("""SELECT 1 FROM jobs WHERE kind IN ('video','extract') AND
                                 status IN ('queued','processing','uploading') LIMIT 1""").fetchone() is not None
 
     def check_space(extra: int = 0) -> None:
@@ -526,7 +526,7 @@ def create_app(
         with receiving_lock:
             if job["folder_id"] in deleting or (parent and parent["folder_id"] in deleting):
                 raise FOLDER_GONE
-            if job.get("kind") == "video":
+            if job.get("kind") in {"video", "extract"}:
                 folder = music_folder()
                 if folder["id"] in deleting:
                     raise ApiError(409, "folder_busy", "Thư mục nhạc đang được xoá.")
@@ -575,7 +575,7 @@ def create_app(
             if job["size"] > s.max_upload_mb * inputs.MIB:
                 raise ApiError(413, "too_large", f"Ảnh vượt {s.max_upload_mb} MB.")
             if in_music:
-                raise ApiError(415, "music_folder_audio_only", "Thư mục nhạc chỉ nhận nhạc hoặc video có tiếng.")
+                raise ApiError(415, "music_folder_audio_only", "Thư mục nhạc chỉ nhận tệp nhạc hoặc video.")
             inputs.reject_music_options(fields)
             ext, mp = image
             job.update(ext=ext, megapixels=round(mp, 2), weight=job_weight(mp, slots))
@@ -583,12 +583,12 @@ def create_app(
         if not media_mode:
             raise ApiError(415, "not_image", "Tệp không phải ảnh PNG, JPEG, WebP, HEIC hay AVIF.")
         info = await inputs.inspect_media(raw, s)
-        if in_music:
+        if info["media"] == "audio":
+            if not in_music:
+                raise ApiError(422, "audio_needs_music_folder", "Hãy tải tệp nhạc vào thư mục nhạc.")
             inputs.reject_music_options(fields)
             inputs.prepare_extract(job, info)
             return None
-        if info["media"] == "audio":
-            raise ApiError(422, "audio_needs_music_folder", "Hãy tải tệp nhạc vào thư mục nhạc.")
         if "music_filename" in fields:
             fields = {**fields, "music_filename": clean_name(fields["music_filename"])}
         return await inputs.prepare_video(job, info, fields, raw.parent / "music-upload", db=state["db"],

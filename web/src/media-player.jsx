@@ -32,7 +32,8 @@ export function MediaPlayer({ item, playerRef, start = 0 }) {
       setVersion(1);
     },
   };
-  return <>{item.media === 'video' ? <video {...props} playsInline poster={item.thumb_url} /> : <audio {...props} />}
+  return <>{item.media === 'video' ? <video {...props} playsInline poster={item.thumb_url}
+    style={item.width > 0 && item.height > 0 ? { aspectRatio: item.width + ' / ' + item.height } : undefined} /> : <audio {...props} />}
     {failed && <span role="alert">Chưa phát được tệp. <button type="button" className="btn press" onClick={() => { setFailed(false); setVersion(v => v + 1); }}>Tải lại</button></span>}
   </>;
 }

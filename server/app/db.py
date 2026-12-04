@@ -211,7 +211,7 @@ class Database:
                              (fid, name, key, face_for(name, []), now()))
             else:
                 fid = found["id"]
-                if conn.execute("SELECT 1 FROM items WHERE folder_id = ? AND media != 'audio' LIMIT 1", (fid,)).fetchone():
+                if conn.execute("SELECT 1 FROM items WHERE folder_id = ? AND media NOT IN ('audio','video') LIMIT 1", (fid,)).fetchone():
                     raise MusicConflict
         return self.get_folder(fid)
 

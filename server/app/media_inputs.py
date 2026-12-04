@@ -80,7 +80,8 @@ def choose_music(db: Database, folder_id: str, fields: dict, start: float | None
         raise ApiError(422, "music_choice_required", "Chọn một nguồn nhạc cho video.")
     if parent_id:
         parent = db.get_job(parent_id)
-        if not parent or parent["kind"] != "extract" or parent["folder_id"] != folder_id:
+        # An extract can originate in any folder. Its only output is a library track.
+        if not parent or parent["kind"] != "extract":
             raise ApiError(404, "music_item_not_found", "Không tìm thấy việc nhập nhạc.")
         if parent["status"] != "done":
             return parent_id, {"link_dependency": bool(json.loads(parent["params"]).get("source_url"))}
@@ -133,11 +134,15 @@ def reject_music_options(fields: dict) -> None:
 
 async def prepare_video(job: dict, info: dict, fields: dict, attached: Path, *,
                         db: Database, music_id: str, settings: Settings, slots: int) -> dict | None:
-    """Build the replacement-audio dependency and calculate the resources for both jobs."""
+    """Extract original audio when no song is selected, or prepare a video with replacement audio."""
     from .media_processor import can_copy
 
-    if sum(bool(fields.get(k)) for k in MUSIC_SOURCES) != 1:
-        raise ApiError(422, "music_choice_required", "Chọn một nguồn nhạc cho video.")
+    choices = sum(bool(fields.get(k)) for k in MUSIC_SOURCES)
+    if not choices:
+        prepare_extract(job, info)
+        return None
+    if choices > 1:
+        raise ApiError(422, "music_choice_required", "Chỉ chọn một nguồn nhạc để lồng vào video.")
     start = music_start(fields)
     parent = None
     if fields.get("music_url"):

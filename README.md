@@ -13,3 +13,13 @@ Gói [Cloudron](https://cloudron.io) cho một công cụ nội bộ gỡ dấu 
   `git config core.hooksPath .githooks`.
 
 Phát triển, phát hành và rollback: xem [AGENTS.md](AGENTS.md).
+
+## Lồng nhạc vào video
+
+Tải video vào thư mục bất kỳ. Để lấy tiếng gốc, giữ lựa chọn «Không chọn nhạc». App lưu bài vào thư viện nhạc rồi xoá video tải lên. Để xuất video lồng nhạc trong thư mục đang mở, chọn bài từ thư viện, tệp nhạc trên máy hoặc link Facebook/TikTok công khai. App cũng lưu tiếng gốc vào thư viện nếu video có tiếng, rồi xoá tệp gốc sau khi xử lý.
+
+Có thể nghe thử và chọn giây bắt đầu cho cả lô. Khi bài ngắn hơn video, app phát tới cuối bài rồi lặp từ đầu.
+
+MP4 xuất giữ kích thước hiển thị và nhịp hình gốc. App chép nguyên luồng hình H.264/HEVC 8-bit SDR tương thích. Khi phải mã hoá lại, app kiểm độ tương đồng hình trước khi lưu. Video HDR được chuyển về SDR BT.709. Có thể xem, đổi tên và tải các kết quả riêng lẻ hoặc chung một ZIP.
+
+App tự tạo thư viện theo `MUSIC_FOLDER_NAME` (mặc định `music`). Nếu tên này đã thuộc về một thư mục ảnh, quản trị viên chọn tên trống trong cấu hình rồi khởi động lại. Mặc định video tối đa 300 MiB và 180 giây, nhạc tối đa 100 MiB và 600 giây. Khi nền tảng từ chối tải nhạc từ link, nhân viên có 30 phút để chọn bài thay thế cho video đã gửi. Có thể tắt nhập link bằng `YTDLP_ENABLED=0`. Thời hạn xử lý tự tính theo thời lượng và chi phí giải mã, mã hoá và kiểm hình. [Cấu hình ứng dụng](env.sh.template)

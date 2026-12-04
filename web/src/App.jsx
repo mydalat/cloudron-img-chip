@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
-import { mediaAccept, mediaInfo, progressPercent, needsMusicPicker } from './media.js';
+import { mediaAccept, mediaInfo, progressPercent, splitMediaBatch } from './media.js';
 import { MusicForm } from './music-form.jsx';
 import { MediaPlayer } from './media-player.jsx';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
@@ -281,12 +281,9 @@ export default function App() {
   }
 
   async function chooseFiles(folderId, files, failedJob) {
-    const batch = Array.from(files);
-    if (folderId === status?.music_folder_id) { enqueue(folderId, batch, failedJob); return; }
-    const hints = await Promise.all(batch.map(needsMusicPicker));
-    const videos = batch.filter((file, index) => hints[index]);
+    const { direct, videos } = await splitMediaBatch(files);
     if (videos.length) askMusic(folderId, videos, failedJob);
-    enqueue(folderId, batch.filter((file, index) => !hints[index]), failedJob);
+    if (direct.length) enqueue(folderId, direct, failedJob);
   }
 
   async function useMusic(choice, settings) {
@@ -330,9 +327,6 @@ export default function App() {
         refresh();
         if (failedJob) await clearError(failedJob).catch(report);
       }).catch(error => {
-        if (error.code === 'music_choice_required' && !fields.music_item_id && !fields.music_job_id) {
-          forgetLocal(id); askMusic(folderId, [file], failedJob); return;
-        }
         patch({ status: 'error', error: error.message });
         report(error);
       });
@@ -411,7 +405,7 @@ export default function App() {
         </header>
 
         <main className="body">
-          {(unsent.length > 0 || maybe.length > 0) && <UnsentNotice unsent={unsent} maybe={maybe} folders={folders} loaded={!booting}
+          {(unsent.length > 0 || maybe.length > 0) && <UnsentNotice unsent={unsent} maybe={maybe} folders={folders} musicFolderId={status?.music_folder_id} loaded={!booting}
             onPick={pickAgain} onDismiss={() => changeNotes(() => [])} />}
           <div className="view" key={tab === 'queue' ? 'queue' : openId || 'root'}>
           {status?.s3_configured === false ? (
@@ -419,7 +413,7 @@ export default function App() {
           ) : library.error ? (
             <div><Empty face="dizzy" title="Chưa tải được dữ liệu" text={library.error} /><button className="btn press" onClick={refresh}>Tải lại</button></div>
           ) : tab === 'queue' ? (
-            <QueueView jobs={jobs} folders={folders} onRetry={retry} onClear={dismiss} />
+            <QueueView jobs={jobs} folders={folders} musicFolderId={status?.music_folder_id} onRetry={retry} onClear={dismiss} />
           ) : openFolder ? (
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
               loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
@@ -437,14 +431,15 @@ export default function App() {
       </div>
       {dialog && toBody(<Overlay key={dialog.key} label={dialog.mode === 'link' ? 'Thêm nhạc từ link' : 'Chọn nhạc'} onCancel={closeMusic}>
         <MusicForm mode={dialog.mode} count={dialog.files?.length} status={status || {}} onAccept={library.accept}
-          folderName={folders.find(f => f.id === status?.music_folder_id)?.name || 'nhạc'} onComplete={useMusic} onCancel={closeMusic} />
+          folderName={folders.find(f => f.id === status?.music_folder_id)?.name || status?.music_folder_name || 'music'}
+          destinationName={folders.find(f => f.id === dialog.folderId)?.name} onComplete={useMusic} onCancel={closeMusic} />
       </Overlay>)}
       <Toasts toasts={toasts} />
     </div>
   );
 }
 
-function UnsentNotice({ unsent, maybe, folders, loaded, onPick, onDismiss }) {
+function UnsentNotice({ unsent, maybe, folders, musicFolderId, loaded, onPick, onDismiss }) {
   const exists = id => !loaded || folders.some(f => f.id === id); // hide the button only once the folder is known to be gone
   // Every name is listed (the list scrolls when long), so none is lost from view.
   const list = g => `«${g.folder_name || 'Thư mục'}» (${g.names.length} tệp): ${g.names.join(', ')}`;
@@ -452,7 +447,7 @@ function UnsentNotice({ unsent, maybe, folders, loaded, onPick, onDismiss }) {
   const groupRow = (kind, label) => g => (
     <div key={kind + g.folder_id} className="unsent-group">
       <span className="tmeta unsent-names" tabIndex={0} role="region" aria-label={`${label} trong «${g.folder_name || 'Thư mục'}»`}>{list(g)}</span>
-      {exists(g.folder_id) && <label className="btn primary press retry-file">Tải lại tệp<input type="file" accept={mediaAccept} multiple
+      {exists(g.folder_id) && <label className="btn primary press retry-file">Tải lại tệp<input type="file" accept={mediaAccept(g.folder_id === musicFolderId)} multiple
         aria-label={`Tải lại ${label.toLowerCase()} vào «${g.folder_name}»`} onChange={e => { onPick(g, Array.from(e.target.files)); e.target.value = ''; }} /></label>}
     </div>
   );
@@ -728,7 +723,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
           ))}
           {onLink && <button className="btn press" onClick={onLink}>Nhập từ link</button>}
           <button className="btn primary press upload-inline" aria-label="Tải lên" onClick={() => input.current.click()}><UploadIcon /> <span className="hide-sm">Tải lên</span></button>
-          <input ref={input} type="file" accept={mediaAccept} multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
+          <input ref={input} type="file" accept={mediaAccept(isMusic)} multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
         </div>
       </div>
 
@@ -747,11 +742,11 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
         <button className="dropzone press" onClick={() => input.current.click()}>
           <img src={art('f-sleepy')} alt="" width="160" height="160" />
           <strong>Thư mục còn trống</strong>
-          <span className="muted">{isMusic ? 'Chọn tệp nhạc hoặc video để lấy tiếng.' : 'Kéo tệp vào đây hoặc bấm để chọn ảnh và video.'}</span>
+          <span className="muted">{isMusic ? 'Kéo tệp vào đây hoặc bấm để chọn nhạc và video.' : 'Kéo tệp vào đây hoặc bấm để chọn ảnh và video.'}</span>
         </button>
       ) : (
         <div className={view === 'grid' ? 'thumb-grid' : 'thumb-list'}>
-          {shown.map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} onRetry={onRetry} onClear={onClear} /> : (
+          {shown.map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} isMusic={isMusic} onRetry={onRetry} onClear={onClear} /> : (
             <ThumbCard key={it.id} item={it} i={i} enter={firstItems.current?.has(it.id)} selecting={selecting} checked={sel.has(it.id)}
               onClick={() => (selecting ? toggle(it.id) : setPreview(it))} onCheck={() => { setSelecting(true); toggle(it.id); }}
               onDownload={() => download([it])} onRename={() => setModal({ type: 'rename', items: [it] })} onDelete={() => setModal({ type: 'delete', items: [it] })} />
@@ -850,7 +845,7 @@ const STAGE = {
   error: { art: 'f-dizzy', text: 'Lỗi' },
 };
 
-function JobCard({ job, onRetry, onClear }) {
+function JobCard({ job, isMusic, onRetry, onClear }) {
   const st = STAGE[job.status];
   return (
     <div className={'thumb-card job ' + job.status}>
@@ -861,13 +856,13 @@ function JobCard({ job, onRetry, onClear }) {
         <div className="tname">{job.name}</div>
         <div className="tmeta">{jobLabel(job)}{progressPercent(job) != null && ` · ${progressPercent(job)}%`}</div>
         {job.hdr && <p className="tmeta">Video HDR sẽ được chuyển sang màu chuẩn để hiển thị đúng trên mạng xã hội.</p>}
-        {job.status === 'error' ? <ErrorActions job={job} onRetry={onRetry} onClear={onClear} /> : <Bar job={job} />}
+        {job.status === 'error' ? <ErrorActions job={job} isMusic={isMusic} onRetry={onRetry} onClear={onClear} /> : <Bar job={job} />}
       </div>
     </div>
   );
 }
 
-function ErrorActions({ job, onRetry, onClear }) {
+function ErrorActions({ job, isMusic, onRetry, onClear }) {
   const cutoff = Number(job.retry_until) * 1000;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -879,7 +874,7 @@ function ErrorActions({ job, onRetry, onClear }) {
     <div className="retry-actions">
       {cutoff > now
         ? <button className="btn press" onClick={() => onRetry(job)}>Chọn nhạc khác</button>
-        : <label className="btn press retry-file">Thử lại<input aria-label="Chọn lại tệp để thử lại" type="file" accept={mediaAccept}
+        : <label className="btn press retry-file">Thử lại<input aria-label="Chọn lại tệp để thử lại" type="file" accept={mediaAccept(isMusic)}
           onChange={e => { if (e.target.files.length) onRetry(job, e.target.files); e.target.value = ''; }} /></label>}
       <button className="icon-btn danger press" aria-label="Xoá mục lỗi" onClick={() => onClear(job)}><TrashIcon /></button>
     </div>
@@ -907,7 +902,7 @@ function Bar({ job }) {
     aria-valuenow={percent}><span style={percent != null ? { transform: `scaleX(${percent / 100})` } : undefined} /></div>;
 }
 
-function QueueView({ jobs, folders, onRetry, onClear }) {
+function QueueView({ jobs, folders, musicFolderId, onRetry, onClear }) {
   const name = id => folders.find(f => f.id === id)?.name || '';
   const active = jobs.filter(j => j.status !== 'error');
   return (
@@ -933,7 +928,7 @@ function QueueView({ jobs, folders, onRetry, onClear }) {
                   <div className="tmeta">{jobLabel(j)} · {name(j.folder_id)} · {fmtBytes(j.size)}</div>
                   <Bar job={j} />
                 </div>
-                {j.status === 'error' ? <ErrorActions job={j} onRetry={onRetry} onClear={onClear} /> : progressPercent(j) != null && <span className="qpct">{progressPercent(j)}%</span>}
+                {j.status === 'error' ? <ErrorActions job={j} isMusic={j.folder_id === musicFolderId} onRetry={onRetry} onClear={onClear} /> : progressPercent(j) != null && <span className="qpct">{progressPercent(j)}%</span>}
               </li>
             );
           })}

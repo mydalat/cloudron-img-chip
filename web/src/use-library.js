@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { jobsAfterSnapshot, primaryFor } from './media.js';
+import { itemsAfterSnapshot, jobsAfterSnapshot, primaryFor } from './media.js';
 import { preload, request, subscribe } from './api.js';
 import { applyDeleted, applyFolderDeleted, applyRenamed, withLatestName, withoutFolders } from './library-events.js';
 
@@ -9,6 +9,7 @@ export function useLibrary(folderId, toast) {
   const [data, setData] = useState({ folders: [], jobs: [], items: [], status: null });
   const [error, setError] = useState('');
   const syncRef = useRef(null);
+  const finalSyncRef = useRef(null);
   const refresh = useCallback(() => syncRef.current?.(), []);
   // Jobs seen finished. A late upload response (202, status "queued") must not bring one of them back.
   const settledRef = useRef(new Map());
@@ -17,13 +18,10 @@ export function useLibrary(folderId, toast) {
     if (settledRef.current.size > 500) settledRef.current.delete(settledRef.current.keys().next().value);
   };
   const accept = job => {
-    if (job.status === 'done') { settle(job); return; }
+    if (job.status === 'done') { settle(job); finalSyncRef.current?.(); return; }
     setData(prev => settledRef.current.has(job.id) || prev.jobs.some(j => j.id === job.id)
       || prev.items.some(it => it.id === job.item_id) ? prev : { ...prev, jobs: [job, ...prev.jobs] });
   };
-
-  const dataRef = useRef(data);
-  dataRef.current = data;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -43,7 +41,8 @@ export function useLibrary(folderId, toast) {
     // insert it under its old name.
     const gone = new Set();
     const names = new Map();
-    const swapIn = found => preload(found.thumb_url).then(() => {
+    const swapIn = async found => {
+      if (found.folder_id === folderId) await preload(found.thumb_url);
       if (controller.signal.aborted || gone.has(found.id)) return;
       const item = withLatestName(found, names);
       setData(prev => {
@@ -52,36 +51,44 @@ export function useLibrary(folderId, toast) {
         return { ...prev, jobs, items: [item, ...prev.items.filter(it => it.id !== item.id)] };
       });
       refreshFolders();
-    });
+    };
     let ticks = new Map();
+    let receivedItems = new Map();
     let pending = false;
     let version = 0;
     let lastError = '';
+    let finalTimer;
+    let readAfterPending = false;
+    // Several files can finish together. Read once after their done events, even if the item stream fell silent.
+    function scheduleFinalSync() {
+      clearTimeout(finalTimer);
+      finalTimer = setTimeout(() => {
+        if (pending) readAfterPending = true;
+        else sync();
+      }, 600);
+    }
     async function sync() {
       version++;
       if (pending) return;
       pending = true;
       let started;
       do {
+        readAfterPending = false;
         started = version;
         ticks = new Map();
+        receivedItems = new Map();
         try {
           const status = await read('status');
           const [folders, jobs, items] = status.s3_configured
             ? await Promise.all([read('folders'), read('jobs'), folderId ? read('folders/' + encodeURIComponent(folderId) + '/items') : { items: [] }])
             : [{ folders: [] }, { jobs: [] }, { items: [] }];
           if (controller.signal.aborted || started !== version) continue;
-          // Finished jobs still waiting for their thumbnail keep their card; their items join through swapIn.
-          const prev = dataRef.current;
-          const waiting = prev.folderId === folderId ? prev.jobs.filter(j => j.folder_id === folderId && j.status === 'done') : [];
-          const held = new Set(waiting.map(j => j.item_id));
-          const currentJobs = jobsAfterSnapshot(jobs.jobs, ticks);
+          // /jobs excludes finished work. A primary item may be in a different folder or its thumbnail may still be loading.
           setData({
             folders: withoutFolders(folders.folders, goneFolders), status, folderId,
-            jobs: [...currentJobs, ...waiting.filter(j => !currentJobs.some(x => x.id === j.id))],
-            items: items.items.filter(it => !held.has(it.id)),
+            jobs: jobsAfterSnapshot(jobs.jobs, ticks),
+            items: itemsAfterSnapshot(items.items, receivedItems),
           });
-          for (const it of items.items) if (held.has(it.id)) swapIn(it);
           setError('');
           lastError = '';
         } catch (err) {
@@ -90,7 +97,7 @@ export function useLibrary(folderId, toast) {
           if (lastError !== err.message) toast(err.message, 'dizzy');
           lastError = err.message;
         }
-      } while (!controller.signal.aborted && started !== version);
+      } while (!controller.signal.aborted && (started !== version || readAfterPending));
       pending = false;
     }
     const unsubscribe = subscribe({
@@ -100,6 +107,7 @@ export function useLibrary(folderId, toast) {
         if (pending) ticks.set(job.id, job);
         if (job.status === 'done') {
           settle(job);
+          scheduleFinalSync();
           // In the open folder the card stays (as "done") until its image is ready; the item handler removes it.
           setData(prev => prev.folderId === job.folder_id && !prev.items.some(it => it.id === job.item_id)
             ? { ...prev, jobs: prev.jobs.map(j => j.id === job.id ? job : j) }
@@ -116,9 +124,8 @@ export function useLibrary(folderId, toast) {
         setData(prev => ({ ...prev, jobs: prev.jobs.filter(job => job.id !== id) }));
         if (pending) version++;
       },
-      // Events carry what changed; a full reload happens only on (re)connect, on the polling fallback and on request.
       item(item) {
-        if (pending) version++;
+        if (pending && item.folder_id === folderId) receivedItems.set(item.id, item);
         swapIn(item);
       },
       // Another tab (or person) renamed or deleted images, or created a folder. A full read already in flight may
@@ -149,8 +156,12 @@ export function useLibrary(folderId, toast) {
       },
     });
     syncRef.current = sync;
+    finalSyncRef.current = scheduleFinalSync;
     sync();
-    return () => { syncRef.current = null; clearTimeout(foldersTimer); controller.abort(); unsubscribe(); };
+    return () => {
+      syncRef.current = null; finalSyncRef.current = null;
+      clearTimeout(finalTimer); clearTimeout(foldersTimer); controller.abort(); unsubscribe();
+    };
   }, [folderId, toast]);
 
   return { ...data, error, refresh, accept, settled: [...settledRef.current.values()] };

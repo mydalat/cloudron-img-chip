@@ -60,10 +60,11 @@ def import_song(client, data):
     return wait_job(client, job_id)["item_id"]
 
 
-def test_render_saves_video_and_its_original_sound_only_once(client, clips):
+@pytest.mark.parametrize("in_music", [False, True])
+def test_render_saves_video_and_its_original_sound_only_once(client, clips, in_music):
     song, video = clips
     music_id = import_song(client, song)
-    fid = folder(client, "Clips")["id"]
+    fid = library(client)["folder_id"] if in_music else folder(client, "Clips")["id"]
     file = ("clip.mp4", video, "video/mp4")
     params = {"music_item_id": music_id, "client_upload_id": "render-replay"}
     jid = accepted(submit(client, fid, file, **params))
@@ -73,13 +74,15 @@ def test_render_saves_video_and_its_original_sound_only_once(client, clips):
     assert accepted(submit(client, fid, file, **params)) == jid
 
     items = client.get(f"/api/folders/{fid}/items").json()["items"]
-    assert len(items) == 1 and items[0]["id"] == job["item_id"] and items[0]["media"] == "video"
+    assert len(items) == (3 if in_music else 1)
+    rendered, = [item for item in items if item["media"] == "video"]
+    assert rendered["id"] == job["item_id"] and rendered["name"] == "clip.mp4"
     tracks = library(client)["items"]
     assert {i["source"] for i in tracks} == {"upload", "video"} and len(tracks) == 2
     assert all(i["media"] == "audio" for i in tracks)
     keys = all_versions()
     assert len(keys) == 6 and sum(k.endswith(".mp4") for k in keys) == 1
-    for item in [items[0], *tracks]:
+    for item in [rendered, *tracks]:
         inline = client.get(item["media_url"], follow_redirects=False)
         assert inline.status_code == 302 and "no-store" in inline.headers["cache-control"]
         query = parse_qs(urlsplit(inline.headers["location"]).query)
@@ -88,13 +91,12 @@ def test_render_saves_video_and_its_original_sound_only_once(client, clips):
 
 
 def test_folder_routing_inspects_content(client, clips):
-    song, video = clips
+    song, _ = clips
     music = library(client)["folder_id"]
     normal = folder(client, "Clips")["id"]
     cases = [
         (music, ("wrong.mp4", png(), "video/mp4"), "music_folder_audio_only"),
         (normal, ("wrong.png", song, "image/png"), "audio_needs_music_folder"),
-        (normal, ("wrong.jpg", video, "image/jpeg"), "music_choice_required"),
     ]
     for fid, file, code in cases:
         response = submit(client, fid, file)
@@ -173,3 +175,102 @@ def test_approved_link_only_downloads_once_and_keeps_provenance_out_of_jobs(clie
     snapshot = client.get("/api/jobs", params={"client_upload_id": body["client_upload_id"]})
     assert source not in snapshot.text and body["note"] not in snapshot.text
     assert calls == [source] and len(all_versions()) == 2 and not list(client.settings.tmp_dir.iterdir())
+
+
+@pytest.mark.parametrize("in_music", [False, True])
+def test_no_selected_music_extracts_one_track_without_a_video(client, clips, in_music):
+    _, video = clips
+    old_music = library(client)["folder_id"]
+    assert client.delete(f"/api/folders/{old_music}", headers=ORIGIN).status_code == 204
+    # A regular-folder upload itself must recreate a deleted library.
+    fid = library(client)["folder_id"] if in_music else folder(client, "Clips")["id"]
+    file = ("wrong.jpg", video, "image/jpeg")
+    cid = "extract-replay"
+    job = wait_job(client, accepted(submit(client, fid, file, client_upload_id=cid)))
+    assert job["kind"] == "extract" and job["folder_id"] == fid
+    assert accepted(submit(client, fid, file, client_upload_id=cid)) == job["id"]
+
+    catalog = library(client)
+    assert catalog["folder_id"] != old_music
+    track, = catalog["items"]
+    assert track["id"] == job["item_id"] and track["media"] == "audio" and track["source"] == "video"
+    assert track["name"] == "Original voice.m4a"
+    visible = client.get(f"/api/folders/{fid}/items").json()["items"]
+    assert [item["id"] for item in visible] == ([track["id"]] if in_music else [])
+    keys = all_versions()
+    assert len(keys) == 2 and all(k.endswith((".m4a", ".thumb.webp")) for k in keys)
+    assert not list(client.settings.tmp_dir.iterdir())
+    if not in_music:
+        assert client.delete(f"/api/folders/{fid}", headers=ORIGIN).status_code == 204
+        assert [i["id"] for i in library(client)["items"]] == [track["id"]]
+    assert client.post("/api/items/delete", json={"ids": [track["id"]]}, headers=ORIGIN).status_code == 200
+    assert not all_versions()
+
+
+def test_no_selected_music_on_silent_video_fails_before_upload(client, tmp_path):
+    video = tmp_path / "silent.mp4"
+    subprocess.run(["/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+                    "-i", "testsrc2=size=160x120:rate=10:duration=1", "-c:v", "libx264", "-threads", "1",
+                    str(video)], check=True, timeout=15)
+    for fid in [folder(client)["id"], library(client)["folder_id"]]:
+        response = submit(client, fid, ("silent.mp4", video.read_bytes(), "video/mp4"))
+        assert response.status_code == 422 and response.json()["error"] == "no_audio"
+    assert not all_versions() and not list(client.settings.tmp_dir.iterdir())
+
+
+def test_extract_outside_library_holds_origin_and_music_folders(client, clips, monkeypatch):
+    _, video = clips
+    normal = folder(client, "Clips")["id"]
+    music = library(client)["folder_id"]
+    started, release = threading.Event(), threading.Event()
+    original = media_processor.render
+
+    async def gate(*args, **kwargs):
+        started.set()
+        assert await asyncio.to_thread(release.wait, 10)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(media_processor, "render", gate)
+    try:
+        jid = accepted(submit(client, normal, ("voice.mp4", video, "video/mp4")))
+        assert started.wait(5)
+        for fid in (music, normal):
+            response = client.delete(f"/api/folders/{fid}", headers=ORIGIN)
+            assert response.status_code == 409 and response.json()["error"] == "folder_busy"
+    finally:
+        release.set()
+    wait_job(client, jid)
+    assert client.delete(f"/api/folders/{normal}", headers=ORIGIN).status_code == 204
+    assert library(client)["folder_id"] == music
+
+
+@pytest.mark.parametrize("source", ["attachment", "link"])
+def test_new_music_source_builds_one_parent_for_replayed_mix_in_library(client, clips, monkeypatch, source):
+    song, video = clips
+    fid = library(client)["folder_id"]
+    files = {"file": ("clip.mp4", video, "video/mp4")}
+    params = {"client_upload_id": "library-mix"}
+    calls = []
+
+    async def supply(url, work):
+        calls.append(url)
+        path = work / "fetched"
+        path.write_bytes(song)
+        return path, "Example audio"
+
+    if source == "attachment":
+        files["music_file"] = ("selection.m4a", song, "audio/mp4")
+    else:
+        monkeypatch.setattr(music_links, "download", supply)
+        params.update(music_url="https://" + "vm.tiktok.com/sample/", music_note="Đã duyệt")
+    url = f"/api/folders/{fid}/uploads?media=1"
+    jid = accepted(client.post(url, files=files, data=params, headers=ORIGIN))
+    assert accepted(client.post(url, files=files, data=params, headers=ORIGIN)) == jid
+    assert wait_job(client, jid)["kind"] == "video"
+
+    tracks = library(client)["items"]
+    assert len(tracks) == 2 and {i["source"] for i in tracks} == {"video", "upload" if source == "attachment" else "tiktok"}
+    all_items = client.get(f"/api/folders/{fid}/items").json()["items"]
+    assert len(all_items) == 3 and sum(i["media"] == "video" for i in all_items) == 1
+    assert len(all_versions()) == 6 and not list(client.settings.tmp_dir.iterdir())
+    assert len(calls) == (0 if source == "attachment" else 1)

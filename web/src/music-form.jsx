@@ -4,9 +4,9 @@ import { MediaPlayer } from './media-player.jsx';
 import { cueTime } from './media.js';
 import { newUploadId } from './unsent.js';
 
-export function MusicForm({ mode, count, status, folderName, onAccept, onComplete, onCancel }) {
+export function MusicForm({ mode, count, status, folderName, destinationName, onAccept, onComplete, onCancel }) {
   const standalone = mode === 'link';
-  const [source, setSource] = useState(standalone ? 'link' : 'library');
+  const [source, setSource] = useState(standalone ? 'link' : mode === 'video' ? 'none' : 'library');
   const [catalog, setCatalog] = useState(null);
   const [selected, setSelected] = useState('');
   const [file, setFile] = useState(null);
@@ -23,12 +23,13 @@ export function MusicForm({ mode, count, status, folderName, onAccept, onComplet
   const id = useRef(null);
   const player = useRef(null);
   useEffect(() => {
+    if (source === 'none' || catalog) return;
     const controller = new AbortController();
     request('music', 'GET', undefined, controller.signal).then(data => {
       if (!controller.signal.aborted) { setCatalog(data); setSelected(old => old || data.items[0]?.id || ''); }
     }).catch(err => { if (!controller.signal.aborted) setError(err.message); });
     return () => controller.abort();
-  }, [reload]);
+  }, [source, catalog, reload]);
   useEffect(() => () => action.current?.abort(), []);
 
   // Jobs that finish before the upload response or while the tab sleeps can always be found by import id.
@@ -81,6 +82,10 @@ export function MusicForm({ mode, count, status, folderName, onAccept, onComplet
     action.current = controller;
     setBusy(true); setReceiving(0); setError('');
     try {
+      if (source === 'none') {
+        await onComplete({}, {});
+        return;
+      }
       let choice;
       if (track) choice = { music_item_id: track.id };
       else {
@@ -110,15 +115,19 @@ export function MusicForm({ mode, count, status, folderName, onAccept, onComplet
       action.current = null;
     }
   }
-  const title = standalone ? 'Thêm nhạc từ link' : mode === 'retry' ? 'Chọn nhạc để thử lại' : 'Lồng nhạc cho ' + count + ' video';
+  const title = standalone ? 'Thêm nhạc từ link' : mode === 'retry' ? 'Chọn nhạc để thử lại' : 'Tải lên ' + count + ' video';
   const pending = parent && !loadedItem && parent.status !== 'error';
   return <form className="modal music-form" onSubmit={e => { e.preventDefault(); perform(false); }}>
     <h2>{title}</h2>
-    <fieldset disabled={busy}>
+    <div className="music-body"><fieldset disabled={busy}>
       {!standalone && <label>Nguồn nhạc<select value={source} onChange={e => resetImport(() => setSource(e.target.value))}>
+        {mode === 'video' && <option value="none">Không chọn nhạc</option>}
         <option value="library">Thư mục {folderName}</option><option value="file">Tải tệp nhạc</option>
         {status.ytdlp_enabled && <option value="link">Link Facebook/TikTok</option>}
       </select></label>}
+      {mode === 'video' && <p className="tmeta">{source === 'none'
+        ? 'Không chọn nhạc: chỉ tách tiếng vào ' + folderName + '.'
+        : 'Video lồng nhạc được lưu vào ' + (destinationName || 'thư mục đang mở') + ', tiếng gốc vào ' + folderName + '.'}</p>}
       {source === 'library' && <label>Bài nhạc<select value={selected} onChange={e => { setSelected(e.target.value); setStart(0); }}>
         {!catalog?.items.length && <option value="">{catalog ? 'Thư viện chưa có bài nhạc' : 'Đang tải thư viện…'}</option>}
         {catalog?.items.map(it => <option key={it.id} value={it.id}>{it.name} · {cueTime(it.duration)}</option>)}
@@ -126,7 +135,7 @@ export function MusicForm({ mode, count, status, folderName, onAccept, onComplet
       {source === 'file' && <label>Tệp nhạc<input type="file" accept="audio/*" onChange={e => resetImport(() => setFile(e.target.files[0] || null))} /></label>}
       {source === 'link' && <><label>Link Facebook hoặc TikTok<input type="url" placeholder="https://…" required value={url} onChange={e => resetImport(() => setUrl(e.target.value))} /></label>
         <label>Ghi chú nguồn<input required value={note} maxLength={500} onChange={e => resetImport(() => setNote(e.target.value))} /></label></>}
-      {!standalone && source !== 'library' && !track && <button className="btn press" type="button" disabled={!catalog || pending} onClick={() => { if (parent?.status === 'error') resetImport(() => {}); else perform(true); }}>{parent?.status === 'error' ? 'Chọn lại nguồn' : 'Nhập để nghe thử'}</button>}
+      {!standalone && (source === 'file' || source === 'link') && !track && <button className="btn press" type="button" disabled={!catalog || pending} onClick={() => { if (parent?.status === 'error') resetImport(() => {}); else perform(true); }}>{parent?.status === 'error' ? 'Chọn lại nguồn' : 'Nhập để nghe thử'}</button>}
       {track && !standalone && <div className="music-preview">
         {mode !== 'retry' && <label>Bắt đầu từ {cueTime(start)}<input aria-label="Giây bắt đầu" type="range" step="0.1" min="0" max={maxStart} value={start} onChange={e => setStart(Number(e.target.value))} /></label>}
         <MediaPlayer key={track.id} playerRef={player} item={track} start={start} />
@@ -134,8 +143,9 @@ export function MusicForm({ mode, count, status, folderName, onAccept, onComplet
       </div>}
     </fieldset>
     {busy || pending ? <p className="tmeta" role="status">{busy ? (receiving ? 'Đang tải ' + Math.round(receiving * 100) + '%' : 'Đang gửi…') : 'Đang nhập nhạc vào thư viện…'}</p> : null}
-    {error && <p className="music-error" role="alert">{error} {!catalog && <button type="button" onClick={() => { setError(''); setReload(n => n + 1); }}>Thử tải lại</button>}</p>}
+    {error && <div className="music-error" role="alert">{error} {!catalog && <button className="btn press" type="button" onClick={() => { setError(''); setReload(n => n + 1); }}>Thử tải lại</button>}</div>}
+    </div>
     <div className="modal-actions"><button type="button" className="btn press" onClick={onCancel}>Đóng</button>
-      <button className="btn primary press" disabled={busy || !catalog || (source === 'library' && !selected) || (source === 'link' && !status.ytdlp_enabled)}>{standalone ? 'Nhập nhạc' : mode === 'retry' ? 'Thử lại' : 'Lồng nhạc'}</button></div>
+      <button className="btn primary press" disabled={busy || (source !== 'none' && !catalog) || (source === 'library' && !selected) || (source === 'link' && !status.ytdlp_enabled)}>{standalone ? 'Nhập nhạc' : mode === 'retry' ? 'Thử lại' : source === 'none' ? 'Tách tiếng' : 'Lồng nhạc'}</button></div>
   </form>;
 }
