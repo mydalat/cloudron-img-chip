@@ -62,7 +62,7 @@ export function DriveForm({ folderId, folderName, onChoose, onCancel }) {
         <p className="tmeta">Đặt quyền chia sẻ «Bất kỳ ai có đường liên kết». Thư mục chỉ nhập một cấp, tệp vào «{folderName}».</p>
         {listing && !single && <div className="drive-list" role="group" aria-label={'Tệp trong thư mục ' + listing.name}>
           <div className="drive-head">
-            <span className="drive-title">{listing.name || 'Thư mục'}</span>
+            <span className="drive-title" title={listing.name}>{listing.name || 'Thư mục'}</span>
             {state.supported > 0 && <label className="check-all"><span className="check"><input type="checkbox"
               checked={state.count === state.supported} ref={el => { if (el) el.indeterminate = state.count > 0 && state.count < state.supported; }}
               onChange={e => setChosen(e.target.checked ? initialChoice(listing) : new Set())} /><span /></span>Chọn tất cả</label>}
@@ -71,13 +71,13 @@ export function DriveForm({ folderId, folderName, onChoose, onCancel }) {
           <ul>{listing.items.map(it => <li key={it.id} className={'drive-row' + (it.supported ? '' : ' off')}>
             <label>
               <span className="check on"><input type="checkbox" disabled={!it.supported} checked={it.supported && chosen.has(it.id)} onChange={() => toggle(it.id)} /><span /></span>
-              <span className="drive-name">{it.name}<span className="tmeta">{[mediaLabel(it), size(it.size), rowNote(it)].filter(Boolean).join(' · ')}</span></span>
+              <span className="drive-name"><span className="drive-file" title={it.name}>{it.name}</span><span className="tmeta">{[mediaLabel(it), size(it.size), rowNote(it)].filter(Boolean).join(' · ')}</span></span>
             </label>
           </li>)}</ul>
           {listing.truncated && <p className="tmeta">Thư mục có nhiều tệp hơn số hiển thị; chỉ những tệp trên được nhập.</p>}
         </div>}
         {single && <div className={'drive-row drive-single' + (single.supported ? '' : ' off')}>
-          <span className="drive-name">{single.name}<span className="tmeta">{[mediaLabel(single), size(single.size), single.reason ? '' : rowNote(single)].filter(Boolean).join(' · ')}</span></span>
+          <span className="drive-name"><span className="drive-file" title={single.name}>{single.name}</span><span className="tmeta">{[mediaLabel(single), size(single.size), single.reason ? '' : rowNote(single)].filter(Boolean).join(' · ')}</span></span>
           {single.reason && <p className="music-error" role="alert">{single.reason}</p>}
         </div>}
       </fieldset>

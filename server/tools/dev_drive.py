@@ -51,6 +51,8 @@ drive.add("devVideo0001", "quay-cua-hang.mp4", "video/mp4", clip(), folder)
 drive.add("devDocument1", "Mô tả sản phẩm", "application/vnd.google-apps.document", parent=folder)
 drive.add("devSubFolder", "Ảnh cũ", "application/vnd.google-apps.folder", parent=folder)
 drive.add("devGifImage1", "banner.gif", "image/gif", b"GIF89a", folder)
+drive.add("devLongName01", "anh-san-pham-balo-da-bo-sap-mau-nau-dam-chup-tai-cua-hang-thang-12-ban-cuoi-cung-da-duyet.png",
+          "image/png", picture((120, 90, 60)), folder)
 drive.add("devFileImage01", "anh-don.png", "image/png", picture((240, 200, 40)))
 
 app = main.create_app(gdrive_transport=drive)

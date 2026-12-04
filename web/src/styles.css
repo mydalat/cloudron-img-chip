@@ -99,7 +99,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .crumbs h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crumb-face { border-radius: 12px; background: var(--tile); }
 .upload-mobile.btn { display: none; }
-.tools { display: flex; align-items: center; gap: 8px; }
+.tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 
 /* Mỗi biến thể chỉ đặt biến --button-*; trạng thái tắt ghi đè thuộc tính thật nên thắng mọi biến thể */
 .btn, .icon-btn {
@@ -493,7 +493,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .menu.up { top: auto; bottom: calc(100% + 8px); transform-origin: bottom right; }
 .drive-form .drive-list { display: grid; gap: 8px; min-width: 0; }
 .drive-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }
-.drive-title { font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+.drive-title { font-weight: 700; min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drive-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 320px; max-height: min(320px, 45vh); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 14px; padding: 4px; }
 .drive-row label { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px; border-radius: 10px; font-weight: 500; cursor: pointer; }
 .drive-row.off label { cursor: default; }
@@ -501,7 +501,9 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .drive-form .check-all { display: flex; gap: 10px; font-weight: 600; }
 .drive-row.off .check { opacity: .45; }
 .drive-row .check { position: relative; top: auto; left: auto; flex: none; margin: 0; opacity: 1; }
-.drive-name { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.drive-name { display: grid; min-width: 0; flex: 1 1 0; }
+.drive-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-name .tmeta { overflow-wrap: anywhere; }
 .drive-single { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; }
 .drive-single .music-error { margin: 0; }
 @media (hover: hover) and (pointer: fine) { .drive-row:not(.off) label:hover { background: var(--tile); } }
