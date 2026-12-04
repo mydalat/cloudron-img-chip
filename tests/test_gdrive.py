@@ -1,6 +1,8 @@
 """Google Drive import against a fake Drive API transport: no network, no real key."""
 
+import http.client
 import json
+import socket
 import sqlite3
 import threading
 import logging
@@ -622,3 +624,100 @@ def test_concurrent_imports_cannot_share_free_space(client, drive, video_bytes, 
     assert sorted(r.status_code for r in results) == [202, 507]
     accepted = next(r for r in results if r.status_code == 202)
     wait_jobs(client, [accepted.json()["jobs"][0]["id"]])
+
+
+@pytest.mark.parametrize("call", ["download", "metadata", "stop"])
+def test_real_response_with_connection_close_is_cut_mid_body(monkeypatch, tmp_path, call):
+    """http.client hands the socket to the response on Connection: close; the deadline and stop must still reach it."""
+    server = socket.create_server(("127.0.0.1", 0))
+    release = threading.Event()
+
+    def serve():
+        conn, _ = server.accept()
+        with conn:
+            while b"\r\n\r\n" not in conn.recv(65536):
+                pass
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n"
+                         b"Connection: close\r\n\r\n{\"id\": \"")
+            release.wait(20)  # the rest of the body never comes
+
+    port = server.getsockname()[1]
+
+    class Local(http.client.HTTPConnection):  # the real transport, minus TLS and the public-address check
+        def __init__(self, host, _port, timeout, context):
+            super().__init__("127.0.0.1", port, timeout=timeout)
+
+    monkeypatch.setattr(gdrive, "_VettedHTTPS", Local)
+    threading.Thread(target=serve, daemon=True).start()
+    client = gdrive.Drive(FAKE_KEY)
+    start = time.monotonic()
+    try:
+        with pytest.raises(gdrive.DriveError) as info:
+            if call == "metadata":
+                client.metadata("vid-AAAAAAAAAA", deadline=time.monotonic() + 0.5)
+            elif call == "download":
+                client.download("vid-AAAAAAAAAA", None, tmp_path / "out", 10_000, deadline=time.monotonic() + 0.5)
+            else:
+                stop = gdrive.Stop()
+                threading.Timer(0.5, stop.set).start()
+                client.download("vid-AAAAAAAAAA", None, tmp_path / "out", 10_000, stop=stop)
+    finally:
+        release.set()
+        server.close()
+    assert info.value.code == ("gdrive_unavailable" if call == "stop" else "gdrive_timeout")
+    assert time.monotonic() - start < 5
+
+
+def test_drive_file_lands_where_its_content_belongs(client, drive):
+    drive.add("bin-AAAAAAAAAA", "sample.mp3", "application/octet-stream", png())
+    f = folder(client)
+    item, = client.post(f"/api/folders/{f['id']}/drive/inspect", json={"url": file_url("bin-AAAAAAAAAA")},
+                        headers=ORIGIN).json()["items"]
+    assert (item["media"], item["to_music"]) == ("audio", True)  # the preview guesses from the name only
+    r = client.post(f"/api/folders/{f['id']}/drive/import", json={"url": file_url("bin-AAAAAAAAAA")}, headers=ORIGIN)
+    assert r.status_code == 202, r.text
+    job, = wait_jobs(client, [r.json()["jobs"][0]["id"]])
+    assert (job["status"], job["kind"], job["folder_id"]) == ("done", "clean", f["id"]), job["error"]
+    assert len(client.get(f"/api/folders/{f['id']}/items").json()["items"]) == 1
+
+
+def test_upload_and_drive_import_share_one_space_hold(client, drive, monkeypatch):
+    hold, ready, go = threading.Event(), threading.Event(), threading.Event()
+    body = png() + bytes(20_000)
+    drive.add("img-AAAAAAAAAA", "big.png", "image/png", body, hold=hold)
+    reserve = int(2.5 * len(body))  # the import's hold; the upload's (its body) fits only without it
+    monkeypatch.setattr(main, "disk_free_gb", lambda _: client.settings.min_free_disk_gb + (reserve + 100) / 1024**3)
+    f = folder(client)
+    real_pool, real_batch, upload = main.run_in_threadpool, Database.register_batch, {}
+
+    async def pool(func, *args, **kwargs):
+        if getattr(func, "__name__", "") == "begin_receiving":  # the upload is let in, then waits off the loop
+            def step():
+                func(*args, **kwargs)
+                ready.set()
+                go.wait(10)
+            return await real_pool(step)
+        return await real_pool(func, *args, **kwargs)
+
+    def batch(self, jobs):
+        go.set()  # the upload checks for space between the import's check and its commit
+        upload["t"].join(2)
+        real_batch(self, jobs)
+
+    monkeypatch.setattr(main, "run_in_threadpool", pool)
+    monkeypatch.setattr(Database, "register_batch", batch)
+
+    def send():
+        upload["r"] = client.post(f"/api/folders/{f['id']}/uploads", files={"file": ("a.png", png(), "image/png")},
+                                  headers=ORIGIN)
+
+    upload["t"] = threading.Thread(target=send)
+    upload["t"].start()
+    try:
+        assert ready.wait(10)
+        r = client.post(f"/api/folders/{f['id']}/drive/import", json={"url": file_url("img-AAAAAAAAAA")}, headers=ORIGIN)
+        upload["t"].join(30)
+    finally:
+        go.set()
+        hold.set()
+    assert sorted([r.status_code, upload["r"].status_code]) == [202, 507], (r.text, upload["r"].text)

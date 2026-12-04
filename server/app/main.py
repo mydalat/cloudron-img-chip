@@ -161,6 +161,7 @@ def create_app(
     state: dict[str, Any] = {}
     receiving: collections.Counter[str] = collections.Counter()  # uploads whose body is arriving, per folder
     receiving_lock = threading.Lock()
+    space_lock = threading.RLock()  # one lock and one total for every way a file comes in (upload, Drive, music link, retry)
     deleting_items: set[str] = set()
     reservations: dict[str, int] = {}
     deleting: set[str] = set()  # folders whose images are being removed: no new upload may start in them
@@ -321,10 +322,13 @@ def create_app(
         storage()
         folder = ensure_music()
         job = inputs.link_job(folder["id"], body.url, body.note, state["settings"], body.client_upload_id)
-        check_space(job["params"]["reserve"])
-        with contextlib.ExitStack() as scratch:
-            new_job_dir(job, scratch)
-            return await submit_checked(job, scratch)
+        try:
+            check_space(job["params"]["reserve"], hold=job["id"])
+            with contextlib.ExitStack() as scratch:
+                new_job_dir(job, scratch)
+                return await submit_checked(job, scratch)
+        finally:
+            reservations.pop(job["id"], None)
 
     @app.get("/api/folders")
     def list_folders() -> dict[str, Any]:
@@ -551,15 +555,16 @@ def create_app(
         if len(chosen) > s.gdrive_max_files:
             raise ApiError(422, "gdrive_too_many", f"Mỗi lần nhập tối đa {s.gdrive_max_files} tệp, hãy chọn bớt.")
         music: dict[str, Any] = {k: v for k in ("music_item_id", "music_job_id") if (v := getattr(body, k))}
-        music_folder_id = ensure_music()["id"] if music or any(r["to_music"] for r in chosen) else None
+        music_folder_id = ensure_music()["id"] if music else None
         if music:
             start = inputs.music_start({"music_start_s": body.music_start_s or 0})
             inputs.choose_music(state["db"], music_folder_id, music, start)
             music["music_start_s"] = start
         jobs = []
         for row in chosen:
-            target = music_folder_id if row["to_music"] else folder_id
-            job = inputs.job_record(target, clean_name(row["name"]) or "drive", row["size"])
+            # Queued in the open folder: the content read after the download decides where it lands (a track moves to
+            # the music folder then); to_music is only the preview's guess from the MIME type or the file name.
+            job = inputs.job_record(folder_id, clean_name(row["name"]) or "drive", row["size"])
             job.update(kind="gdrive", params={"gdrive_id": row["id"], "resource_key": row["resource_key"],
                                                "gdrive_url": link.canonical, "music": music,
                                                "reserve": int(2.5 * row["size"])})
@@ -571,9 +576,9 @@ def create_app(
                 for job in jobs:
                     new_job_dir(job, scratch)
                 # Same guards as submit_checked: the batch's music must not be deleted between the check and the queue.
-                with receiving_lock:
-                    # Checked and reserved in one step (the rows' reserve counts once committed), so two imports at
-                    # once cannot both spend the same free space.
+                with receiving_lock, space_lock:
+                    # Checked and committed under the space lock every intake shares (the rows' reserve counts once
+                    # committed), so an import and an upload at once cannot both spend the same free space.
                     check_space(sum(j["params"]["reserve"] for j in jobs))
                     if folder_id in deleting:
                         raise FOLDER_GONE
@@ -607,7 +612,7 @@ def create_app(
         raw = work / "upload"
         expected = max(1, int(job["size"] or 1))
         received = [0]
-        stop = threading.Event()
+        stop = gdrive.Stop()
         # The reservation was sized from Drive's byte count: a stream longer than that stops before writing past it.
         limit = min(drive_limits()["file"], expected)
         task = asyncio.create_task(asyncio.to_thread(
@@ -677,11 +682,17 @@ def create_app(
             return conn.execute("""SELECT 1 FROM jobs WHERE kind IN ('video','extract','gdrive') AND
                                 status IN ('queued','processing','uploading') LIMIT 1""").fetchone() is not None
 
-    def check_space(extra: int = 0) -> None:
+    def check_space(extra: int = 0, hold: str | None = None) -> None:
+        """Free scratch space against every hold: in-memory ones (files still arriving) and queued rows. With hold, extra
+        is held under that key in the same step; release it with reservations.pop once the rows carry it."""
         s = state["settings"]
-        available = (disk_free_gb(s.tmp_dir) - s.min_free_disk_gb) * 1024**3
-        if available < sum(reservations.values()) + state["db"].reserved_bytes() + extra:
-            raise ApiError(507, "disk_full", "Ổ đĩa tạm của app không đủ chỗ cho lượt này.")
+        with space_lock:
+            available = (disk_free_gb(s.tmp_dir) - s.min_free_disk_gb) * 1024**3
+            held = sum(v for k, v in reservations.items() if k != hold)
+            if available < held + state["db"].reserved_bytes() + extra:
+                raise ApiError(507, "disk_full", "Ổ đĩa tạm của app không đủ chỗ cho lượt này.")
+            if hold is not None:
+                reservations[hold] = extra
 
     def new_job_dir(job: dict, rollback: contextlib.ExitStack) -> Path:
         work = state["queue"].job_dir(job["id"])
@@ -787,11 +798,10 @@ def create_app(
         if length > total:
             raise too_large
         reserve = int(2.5 * length) if media_mode else length
-        check_space(reserve)
         job = inputs.job_record(folder_id, "")
         jid = job["id"]
-        reservations[jid] = reserve
         try:
+            check_space(reserve, hold=jid)
             with contextlib.ExitStack() as scratch:
                 work = new_job_dir(job, scratch)
                 raw = work / "upload"
@@ -806,8 +816,8 @@ def create_app(
                             (work / "music-upload").rename(dest / "source.media")
                     raw.rename(work / f"source.{job['ext']}")
                     inputs.operation(job, fields.get("client_upload_id"), fields)
-                    reservations.pop(jid)
-                    check_space(job["params"].get("reserve", 0) + (parent["params"]["reserve"] if parent else 0))
+                    # The real size replaces the guess in one step; the hold stays until the rows are committed.
+                    check_space(job["params"].get("reserve", 0) + (parent["params"]["reserve"] if parent else 0), hold=jid)
                     return await submit_checked(job, scratch, parent)
         finally:
             reservations.pop(jid, None)
@@ -863,9 +873,10 @@ def create_app(
             params.pop("music_item_id", None)
             params.update(link_dependency=False, music_start_s=0)
             params.update(choice)
-            check_space(params.get("reserve", 0))
-            db.update_job(job_id, params=json.dumps(params), depends_on=dependency, status="queued", stage=None,
-                          retry_until=None, error=None, error_code=None, started_at=None, finished_at=None, progress=0)
+            with space_lock:
+                check_space(params.get("reserve", 0))
+                db.update_job(job_id, params=json.dumps(params), depends_on=dependency, status="queued", stage=None,
+                              retry_until=None, error=None, error_code=None, started_at=None, finished_at=None, progress=0)
         timer = q.retry_timers.pop(job_id, None)
         if timer:
             timer.cancel()

@@ -181,7 +181,7 @@ class _Deadline:
     """A whole-call time limit: a timer aborts the request in flight, so a read that hangs is cut too."""
 
     def __init__(self, deadline: float | None) -> None:
-        self.deadline, self.fired = deadline, False
+        self.deadline, self.fired, self._cut = deadline, False, False
         self._abort: Callable[[], None] | None = None
         self._lock = threading.Lock()
         self._timer: threading.Timer | None = None
@@ -189,9 +189,19 @@ class _Deadline:
     def watch(self, abort: Callable[[], None]) -> None:
         with self._lock:
             self._abort = abort
-            fired = self.fired
-        if fired:
+            cut = self.fired or self._cut
+        if cut:
             abort()
+
+    def cut(self) -> None:
+        """Abort the request in flight now without counting it as a timeout (the app is stopping)."""
+        with self._lock:
+            self._cut, abort = True, self._abort
+        if abort:
+            try:
+                abort()
+            except OSError:
+                pass
 
     def _fire(self) -> None:
         with self._lock:
@@ -217,6 +227,24 @@ class _Deadline:
             self._timer.cancel()
         if self.fired and kind is not None:
             raise TIMEOUT.fresh() from None
+
+
+class Stop(threading.Event):
+    """A download's stop signal: set() also cuts the read in flight, not only the next one."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._guard: _Deadline | None = None
+
+    def bind(self, guard: _Deadline) -> None:
+        self._guard = guard
+        if self.is_set():
+            guard.cut()
+
+    def set(self) -> None:
+        super().set()
+        if self._guard is not None:
+            self._guard.cut()
 
 
 class _VettedHTTPS(http.client.HTTPSConnection):
@@ -246,14 +274,21 @@ def https_transport(url: str, headers: dict[str, str], watch: Callable[[Callable
     parts = urlsplit(url)
     conn = _VettedHTTPS(parts.hostname or "", 443, timeout=SOCKET_TIMEOUT_S, context=ssl.create_default_context())
 
+    held: list[socket.socket] = []
+
     def abort() -> None:
-        if conn.sock is not None:
-            conn.sock.shutdown(socket.SHUT_RDWR)
+        for sock in held or [conn.sock]:
+            if sock is not None:
+                sock.shutdown(socket.SHUT_RDWR)
 
     if watch:
         watch(abort)
     target = parts.path + (f"?{parts.query}" if parts.query else "")
     conn.request("GET", target, headers={**headers, "Accept-Encoding": "identity", "User-Agent": "img.chip"})
+    if conn.sock is not None:
+        # With Connection: close, getresponse() hands the socket to the response and clears conn.sock; the abort must
+        # still reach the socket the body is read from.
+        held.append(conn.sock)
     response = conn.getresponse()
     original_close = response.close
 
@@ -379,6 +414,8 @@ class Drive:
                  progress: Callable[[int], None] | None = None) -> int:
         """Stream the file into dest; cut at limit bytes whatever the metadata said, and at deadline even mid-read."""
         with _Deadline(deadline) as guard:
+            if isinstance(stop, Stop):
+                stop.bind(guard)
             count = self._download(file_id, resource_key, dest, limit, stop, guard, progress)
             if guard.fired:  # an aborted socket can look like a clean end of file
                 raise TIMEOUT.fresh()
