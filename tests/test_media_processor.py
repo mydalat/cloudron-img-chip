@@ -223,3 +223,16 @@ def test_short_clip_remains_playable_without_integrated_loudness(inputs, tmp_pat
     ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x80:r=25:d=0.16", "-c:v", "libx264", "-threads", "1", str(source)])
     video, = render(source, tmp_path, inputs[1])
     assert video["signals"]["normalization"] == "short_clip" and video["signals"]["lufs"] is None
+
+
+def test_phone_mov_with_jittered_timestamps_is_copied(inputs, tmp_path):
+    # Phone MOV: audio track first, microsecond timescale, slightly irregular frame times, 44.1 kHz AAC.
+    source = tmp_path / "phone.mov"
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=180x320:r=30:d=20", "-f", "lavfi", "-i", "sine=f=330:d=19.9677:r=44100",
+            "-vf", "select='not(eq(n,40))',setpts='(N/30+0.000137*mod(N*7,11))/TB'", "-fps_mode", "passthrough", "-map", "1:a", "-map", "0:v",
+            "-c:v", "libx264", "-threads", "1", "-c:a", "aac", "-video_track_timescale", "1000000", str(source)])
+    info = asyncio.run(media.probe(source))
+    assert info["video"]["index"] == 1 and info["video"]["avg_frame_rate"] != info["video"]["r_frame_rate"]
+    video, track = render(source, tmp_path, inputs[1])
+    assert video["signals"]["copied"] and video["signals"]["md5"]
+    assert track["media"] == "audio"

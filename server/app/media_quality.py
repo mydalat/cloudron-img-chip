@@ -151,7 +151,9 @@ async def verify_video(source: Path, output: Path, src: dict, copied: bool, dime
     check(v["pix_fmt"] in ("yuv420p", "yuvj420p"), "Video phải có điểm ảnh 4:2:0 8-bit.")
     check(v["codec_name"] == (src["codec"] if copied else "h264"), "Codec hình không đúng.")
     if copied:
-        check(out["rotation"] == src["rotation"] and ratio(out["fps"]) == fps, "Nhịp hình hoặc hướng quay đã thay đổi.")
+        # avg_frame_rate is derived from container durations, which a remux may round differently; the cadence
+        # itself is compared packet by packet below.
+        check(out["rotation"] == src["rotation"], "Hướng quay của luồng hình chép đã thay đổi.")
         for key in ("color_space", "color_transfer", "color_primaries", "color_range"):
             check(v.get(key) == src["video"].get(key), "Nhãn màu luồng hình chép đã thay đổi.")
         check(v["codec_name"] != "hevc" or v["codec_tag_string"] == "hvc1", "Luồng HEVC thiếu nhãn hvc1.")
