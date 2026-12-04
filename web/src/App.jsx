@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
+import { mediaAccept, mediaInfo, progressPercent, needsMusicPicker } from './media.js';
+import { MusicForm } from './music-form.jsx';
+import { MediaPlayer } from './media-player.jsx';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
 import { liveTabs, openTab } from './tab.js';
 import { BEAT_MS, beat, byFolder, forget, IDS_PER_REQUEST, idsToCheck, tidy, tidyList, newUploadId, record, reconcile, saveNotes, saveSending, takeOver, withoutDuplicates } from './unsent.js';
@@ -81,6 +84,11 @@ export default function App() {
   const [tab, setTab] = useState('folders');
   const [openId, setOpenId] = useState(null);
   const [localJobs, setLocalJobs] = useState([]);
+  const [musicDialogs, setMusicDialogs] = useState([]);
+  const dialog = musicDialogs[0];
+  const currentDialog = useRef(dialog);
+  currentDialog.current = dialog;
+  const closeMusic = () => setMusicDialogs(prev => prev.filter(entry => entry.key !== dialog?.key));
   const [toasts, setToasts] = useState([]);
   const toast = useCallback((text, face = 'happy') => {
     const id = uid();
@@ -241,7 +249,7 @@ export default function App() {
     waiting.current = waiting.current.filter(task => !lost.has(task.folderId));
     const dropped = before - waiting.current.length;
     setLocalJobs(js => js.filter(j => !lost.has(j.folder_id) || j.status === 'uploading'));
-    if (dropped) toast(`${dropped} ảnh chưa gửi vì thư mục đã bị xoá`, 'dizzy');
+    if (dropped) toast(`${dropped} tệp chưa gửi vì thư mục đã bị xoá`, 'dizzy');
   }, [booting, folders, status?.s3_configured, toast]);
 
   const forgetLocal = id => setLocalJobs(js => js.filter(j => j.id !== id));
@@ -264,15 +272,46 @@ export default function App() {
     }
   };
 
-  function enqueue(folderId, files, failedJob) {
+  function askMusic(folderId, files, failedJob) {
+    setMusicDialogs(prev => {
+      const existing = prev.find(entry => entry.mode === 'video' && entry.folderId === folderId && entry.failedJob === failedJob);
+      if (existing) return prev.map(entry => entry === existing ? { ...entry, files: [...entry.files, ...files] } : entry);
+      return [...prev, { key: uid(), mode: 'video', folderId, files, failedJob }];
+    });
+  }
+
+  async function chooseFiles(folderId, files, failedJob) {
+    const batch = Array.from(files);
+    if (folderId === status?.music_folder_id) { enqueue(folderId, batch, failedJob); return; }
+    const hints = await Promise.all(batch.map(needsMusicPicker));
+    const videos = batch.filter((file, index) => hints[index]);
+    if (videos.length) askMusic(folderId, videos, failedJob);
+    enqueue(folderId, batch.filter((file, index) => !hints[index]), failedJob);
+  }
+
+  async function useMusic(choice, settings) {
+    const latest = currentDialog.current;
+    if (!latest || latest.key !== dialog.key) return;
+    if (dialog.mode === 'retry') {
+      const job = await request('jobs/' + encodeURIComponent(dialog.failedJob.id) + '/retry', 'POST', choice);
+      library.accept(job);
+    } else if (dialog.mode === 'video') {
+      enqueue(latest.folderId, latest.files, latest.failedJob, { ...choice, ...settings });
+    } else toast('Đã nhận yêu cầu nhập nhạc');
+    closeMusic();
+    refresh();
+  }
+
+  function enqueue(folderId, files, failedJob, fields = {}) {
     if (!status?.s3_configured) {
-      toast(status ? 'Chưa cấu hình S3, chưa nhận ảnh được' : 'Ứng dụng đang khởi động, thử lại sau giây lát', 'sleepy');
+      toast(status ? 'Chưa cấu hình S3, chưa nhận tệp được' : 'Ứng dụng đang khởi động, thử lại sau giây lát', 'sleepy');
       return;
     }
-    const limitMb = status.max_upload_mb;
+    // A mislabeled video may exceed the image limit. Only the server knows the actual type.
+    const limitMb = Math.max(status.max_upload_mb || 0, status.max_video_mb || 0, status.max_audio_mb || 0);
     const fits = Array.from(files).filter(file => {
       if (!limitMb || file.size <= limitMb * 1024 * 1024) return true;
-      toast(`Ảnh «${file.name}» vượt ${limitMb} MB, không gửi được`, 'dizzy');
+      toast(`Tệp «${file.name}» vượt ${limitMb} MB, không gửi được`, 'dizzy');
       return false;
     });
     for (const file of fits) {
@@ -282,7 +321,7 @@ export default function App() {
       const clientId = newUploadId(); // sent with the file: the server keeps it on the job, so this upload can be found again
       setLocalJobs(js => [...js, { id, local: true, client_upload_id: clientId, folder_id: folderId, name: file.name,
         size: file.size, status: 'queued', progress: 0, created_at: created }]);
-      const task = () => (patch({ status: 'uploading', started_at: new Date().toISOString() }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024, clientId)).then(async job => {
+      const task = () => (patch({ status: 'uploading', started_at: new Date().toISOString() }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024, clientId, fields)).then(async job => {
         placed.current.set(job.id, created);
         returned.current.add(job.id);
         changeNotes(prev => tidyList(forget(prev, folderId, file.name)));
@@ -291,6 +330,9 @@ export default function App() {
         refresh();
         if (failedJob) await clearError(failedJob).catch(report);
       }).catch(error => {
+        if (error.code === 'music_choice_required' && !fields.music_item_id && !fields.music_job_id) {
+          forgetLocal(id); askMusic(folderId, [file], failedJob); return;
+        }
         patch({ status: 'error', error: error.message });
         report(error);
       });
@@ -339,18 +381,21 @@ export default function App() {
     try { found = await knownIds(idsToCheck(entries)); } catch (error) { report(error); return; }
     const { send, skipped } = withoutDuplicates(Array.from(files), entries, found);
     if (skipped.length) {
-      toast(`Bỏ qua ${skipped.length} ảnh đã có trong thư mục`, 'wink');
+      toast(`Bỏ qua ${skipped.length} tệp đã có trong thư mục`, 'wink');
       changeNotes(prev => tidyList(skipped.reduce((list, f) => forget(list, group.folder_id, f.name), prev)));
     }
     if (send.length) {
-      enqueue(group.folder_id, send);
+      chooseFiles(group.folder_id, send);
       // Show where the images go, with their progress.
       setTab('folders');
       setOpenId(group.folder_id);
     }
   }
 
-  const retry = (job, files) => enqueue(job.folder_id, files, job);
+  const retry = (job, files) => {
+    if (files) chooseFiles(job.folder_id, files, job);
+    else setMusicDialogs(prev => [...prev, { key: uid(), mode: 'retry', folderId: job.folder_id, failedJob: job }]);
+  };
   const dismiss = job => clearError(job).catch(report);
 
   return (
@@ -378,7 +423,9 @@ export default function App() {
           ) : openFolder ? (
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
               loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
-              onBack={() => setOpenId(null)} onUpload={files => enqueue(openId, files)} refresh={refresh} toast={toast}
+              onBack={() => setOpenId(null)} onUpload={files => chooseFiles(openId, files)}
+              isMusic={openId === status?.music_folder_id} onLink={openId === status?.music_folder_id && status?.ytdlp_enabled
+                ? () => setMusicDialogs(prev => [...prev, { key: uid(), mode: 'link', folderId: openId }]) : null} refresh={refresh} toast={toast}
               onDeleteFolder={() => deleteFolders([openFolder.id])} folderDeleting={deletingIds.has(openFolder.id)} />
           ) : (
             <FoldersView booting={booting} folders={folders} jobs={jobs} onOpen={setOpenId} onCreate={createFolder} usedFaces={folders.map((f) => f.face)}
@@ -388,6 +435,10 @@ export default function App() {
         </main>
         <footer className="credit">Made with <span role="img" aria-label="love">♥</span> by chip.vn</footer>
       </div>
+      {dialog && toBody(<Overlay key={dialog.key} label={dialog.mode === 'link' ? 'Thêm nhạc từ link' : 'Chọn nhạc'} onCancel={closeMusic}>
+        <MusicForm mode={dialog.mode} count={dialog.files?.length} status={status || {}} onAccept={library.accept}
+          folderName={folders.find(f => f.id === status?.music_folder_id)?.name || 'nhạc'} onComplete={useMusic} onCancel={closeMusic} />
+      </Overlay>)}
       <Toasts toasts={toasts} />
     </div>
   );
@@ -396,25 +447,25 @@ export default function App() {
 function UnsentNotice({ unsent, maybe, folders, loaded, onPick, onDismiss }) {
   const exists = id => !loaded || folders.some(f => f.id === id); // hide the button only once the folder is known to be gone
   // Every name is listed (the list scrolls when long), so none is lost from view.
-  const list = g => `«${g.folder_name || 'Thư mục'}» (${g.names.length} ảnh): ${g.names.join(', ')}`;
+  const list = g => `«${g.folder_name || 'Thư mục'}» (${g.names.length} tệp): ${g.names.join(', ')}`;
   // Each list says which group it belongs to, so the two regions of one folder have distinct names (and keys).
   const groupRow = (kind, label) => g => (
     <div key={kind + g.folder_id} className="unsent-group">
       <span className="tmeta unsent-names" tabIndex={0} role="region" aria-label={`${label} trong «${g.folder_name || 'Thư mục'}»`}>{list(g)}</span>
-      {exists(g.folder_id) && <label className="btn primary press retry-file">Tải lại ảnh<input type="file" accept="image/*" multiple
+      {exists(g.folder_id) && <label className="btn primary press retry-file">Tải lại tệp<input type="file" accept={mediaAccept} multiple
         aria-label={`Tải lại ${label.toLowerCase()} vào «${g.folder_name}»`} onChange={e => { onPick(g, Array.from(e.target.files)); e.target.value = ''; }} /></label>}
     </div>
   );
   const groups = byFolder(unsent);
   const doubtful = byFolder(maybe);
   return (
-    <section className="unsent" aria-label="Ảnh chưa gửi">
+    <section className="unsent" aria-label="Tệp chưa gửi">
       <img src={art('f-curious')} alt="" width="56" height="56" />
       <div className="unsent-main">
-        {groups.length > 0 && <strong>{unsent.length} ảnh chưa gửi khi bạn rời trang</strong>}
-        {groups.map(groupRow('unsent', 'Ảnh chưa gửi'))}
-        {doubtful.length > 0 && <strong>{maybe.length} ảnh có thể đã gửi, kiểm thư mục trước khi tải lại</strong>}
-        {doubtful.map(groupRow('maybe', 'Ảnh có thể đã gửi'))}
+        {groups.length > 0 && <strong>{unsent.length} tệp chưa gửi khi bạn rời trang</strong>}
+        {groups.map(groupRow('unsent', 'Tệp chưa gửi'))}
+        {doubtful.length > 0 && <strong>{maybe.length} tệp có thể đã gửi, kiểm thư mục trước khi tải lại</strong>}
+        {doubtful.map(groupRow('maybe', 'Tệp có thể đã gửi'))}
       </div>
       <button className="btn press" onClick={onDismiss}>Bỏ qua</button>
     </section>
@@ -514,12 +565,12 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
                     {f.item_count > 0 && <span className="count">{f.item_count}</span>}
                   </div>
                   <span className="fname">{f.name}</span>
-                  <span className="fmeta">{going ? 'Đang xoá…' : busy ? 'Đang xử lý ảnh…' : f.item_count ? `${f.item_count} ảnh · ${ago(f.latest_at)}` : 'Chưa có ảnh'}</span>
+                  <span className="fmeta">{going ? 'Đang xoá…' : busy ? 'Đang xử lý tệp…' : f.item_count ? `${f.item_count} tệp · ${ago(f.latest_at)}` : 'Chưa có tệp'}</span>
                 </button>
               );
             })}
         {!booting && !folders.length && !creating && (
-          <Empty face="sleepy" title="Chưa có thư mục nào" text="Tạo thư mục đầu tiên để bắt đầu tải ảnh lên." />
+          <Empty face="sleepy" title="Chưa có thư mục nào" text="Tạo thư mục đầu tiên để bắt đầu tải tệp lên." />
         )}
       </div>
       {toBody(<div className={'bulk-bar' + (barShown ? ' show' : '')} aria-hidden={!barShown} inert={!barShown} aria-busy={working}
@@ -557,7 +608,7 @@ function NewFolderCard({ onDone, used }) {
   );
 }
 
-function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder, folderDeleting }) {
+function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder, folderDeleting, isMusic, onLink }) {
   const [view, setView] = useState(() => localStorage.getItem('view') || 'grid');
   const [selecting, setSelecting] = useState(false);
   const [sel, setSel] = useState(() => new Set());
@@ -593,7 +644,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
       if (!now) { setPreview(null); notice ||= elsewhere(preview); }
     }
     if (modal?.items?.some(elsewhere)) { setModal(null); notice = true; }
-    if (notice) toast('Ảnh này vừa bị xoá ở nơi khác', 'dizzy');
+    if (notice) toast('Tệp này vừa bị xoá ở nơi khác', 'dizzy');
   }, [folder.items, loading]);
 
   // One image downloads as it is; several come as one ZIP made by the server (a phone allows one download per tap).
@@ -601,12 +652,12 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
   const download = async (items) => {
     if (items.length === 1) {
       follow(items[0].download_url, downloadName(items[0].name));
-      toast('Đang tải ảnh', 'happy');
+      toast('Đang tải tệp', 'happy');
       return;
     }
-    if (items.length > ZIP_MAX_ITEMS) { toast(`Mỗi lần tải ZIP tối đa ${ZIP_MAX_ITEMS} ảnh`, 'dizzy'); return; }
+    if (items.length > ZIP_MAX_ITEMS) { toast(`Mỗi lần tải ZIP tối đa ${ZIP_MAX_ITEMS} tệp`, 'dizzy'); return; }
     setZipping(true);
-    toast(`Đang tạo tệp ZIP ${items.length} ảnh`, 'happy');
+    toast(`Đang tạo tệp ZIP ${items.length} tệp`, 'happy');
     try {
       const { url } = await request('zips', 'POST', { folder_id: folder.id, ids: items.map(it => it.id) });
       fetchInFrame(url, (message) => toast(message, 'dizzy'));
@@ -619,8 +670,8 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
     try {
       const deleted = [];
       for (let i = 0; i < ids.length; i += BATCH) deleted.push(...(await request('items/delete', 'POST', { ids: ids.slice(i, i + BATCH) })).deleted);
-      if (deleted.length < ids.length) toast(`Đã xoá ${deleted.length}/${ids.length} ảnh, còn ${ids.length - deleted.length} ảnh chưa xoá được, thử lại sau`, 'dizzy');
-      else toast(`Đã xoá ${deleted.length} ảnh khỏi S3`, 'wink');
+      if (deleted.length < ids.length) toast(`Đã xoá ${deleted.length}/${ids.length} tệp, còn ${ids.length - deleted.length} tệp chưa xoá được, thử lại sau`, 'dizzy');
+      else toast(`Đã xoá ${deleted.length} tệp khỏi S3`, 'wink');
       setPreview(null);
       exitSelect();
     } catch (error) { toast(error.message, 'dizzy'); }
@@ -661,7 +712,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
           <img src={art('f-' + folder.face)} alt="" width="40" height="40" className="crumb-face" />
           <div>
             <h1>{folder.name}</h1>
-            <p className="muted">{loading ? 'Đang tải…' : `${folder.items.length} ảnh${pending.length ? ` · ${pending.length} đang xử lý` : ''}`}</p>
+            <p className="muted">{loading ? 'Đang tải…' : `${folder.items.length} tệp${pending.length ? ` · ${pending.length} đang xử lý` : ''}`}</p>
           </div>
         </div>
         <div className="tools">
@@ -675,15 +726,16 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
           ) : !pending.length && (
             <button className="icon-btn danger press" aria-label={folderDeleting ? 'Đang xoá thư mục' : 'Xoá thư mục'} onClick={askDeleteFolder} disabled={folderDeleting}><TrashIcon /></button>
           ))}
-          <button className="btn primary press upload-inline" aria-label="Tải ảnh lên" onClick={() => input.current.click()}><UploadIcon /> <span className="hide-sm">Tải ảnh lên</span></button>
-          <input ref={input} type="file" accept="image/*" multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
+          {onLink && <button className="btn press" onClick={onLink}>Nhập từ link</button>}
+          <button className="btn primary press upload-inline" aria-label="Tải lên" onClick={() => input.current.click()}><UploadIcon /> <span className="hide-sm">Tải lên</span></button>
+          <input ref={input} type="file" accept={mediaAccept} multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
         </div>
       </div>
 
       {selecting && (
         <div className="select-row">
           <CheckAll total={folder.items.length} chosen={sel.size} onChange={(all) => setSel(all ? new Set(folder.items.map((i) => i.id)) : new Set())} />
-          <span className="muted">{sel.size} / {folder.items.length} ảnh</span>
+          <span className="muted">{sel.size} / {folder.items.length} tệp</span>
         </div>
       )}
 
@@ -695,7 +747,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
         <button className="dropzone press" onClick={() => input.current.click()}>
           <img src={art('f-sleepy')} alt="" width="160" height="160" />
           <strong>Thư mục còn trống</strong>
-          <span className="muted">Kéo ảnh vào đây hoặc bấm để chọn. Bạn có thể chọn nhiều ảnh cùng lúc.</span>
+          <span className="muted">{isMusic ? 'Chọn tệp nhạc hoặc video để lấy tiếng.' : 'Kéo tệp vào đây hoặc bấm để chọn ảnh và video.'}</span>
         </button>
       ) : (
         <div className={view === 'grid' ? 'thumb-grid' : 'thumb-list'}>
@@ -709,21 +761,21 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
 
       {!sel.size && !modal && !preview && !drag && toBody(
         <button className="btn primary press upload-mobile" onClick={() => input.current.click()}>
-          <UploadIcon /> Tải ảnh lên
+          <UploadIcon /> Tải lên
         </button>
       )}
       {toBody(<div className={'bulk-bar' + (selecting && sel.size ? ' show' : '')} aria-hidden={!(selecting && sel.size)} inert={!(selecting && sel.size)}
         onFocus={(e) => { if (!(selecting && sel.size)) e.target.blur(); }}>
-        <span><b>{sel.size}</b> ảnh đã chọn</span>
+        <span><b>{sel.size}</b> tệp đã chọn</span>
         <div className="bulk-actions">
-          <button className="btn primary press" aria-label={selected.length > 1 ? `Tải ZIP ${selected.length} ảnh` : 'Tải về'} onClick={() => download(selected)}
+          <button className="btn primary press" aria-label={selected.length > 1 ? `Tải ZIP ${selected.length} tệp` : 'Tải về'} onClick={() => download(selected)}
             disabled={zipping}><DownloadIcon /> <span className="hide-sm">{selected.length > 1 ? 'Tải ZIP' : 'Tải về'}</span></button>
           <button className="btn press" aria-label="Đổi tên" onClick={() => setModal({ type: 'rename', items: selected })}><EditIcon /> <span className="hide-sm">Đổi tên</span></button>
           <button className="btn danger press" aria-label="Xoá" onClick={() => setModal({ type: 'delete', items: selected })}><TrashIcon /> <span className="hide-sm">Xoá</span></button>
         </div>
       </div>)}
 
-      {drag && toBody(<div className="drop-overlay"><img src={art('f-excited')} alt="" width="200" height="200" /><strong>Thả ảnh vào «{folder.name}»</strong></div>)}
+      {drag && toBody(<div className="drop-overlay"><img src={art('f-excited')} alt="" width="200" height="200" /><strong>Thả tệp vào «{folder.name}»</strong></div>)}
       {preview && toBody(<Preview item={preview} onClose={() => setPreview(null)} onDownload={() => download([preview])}
         onRename={() => setModal({ type: 'rename', items: [preview] })} onDelete={() => setModal({ type: 'delete', items: [preview] })} />)}
       {modal?.type === 'delete' && toBody(<DeleteModal items={modal.items} onCancel={() => setModal(null)} onConfirm={() => remove(modal.items.map((i) => i.id))} />)}
@@ -739,7 +791,7 @@ function SmartImg({ src, alt }) {
   const [failed, setFailed] = useState(false);
   return (
     <div className={'thumb-box' + (loaded || failed ? '' : ' shimmer')}>
-      {failed ? <span className="tmeta">Chưa tải được ảnh</span> :
+      {failed ? <span className="tmeta">Chưa tải được ảnh thu nhỏ</span> :
         <img src={src} alt={alt} loading="lazy" decoding="async" className={'pic' + (loaded ? ' in' : '')}
           onLoad={() => { ready.add(src); setLoaded(true); }} onError={() => setFailed(true)} />}
     </div>
@@ -762,8 +814,8 @@ function ThumbCard({ item, i, enter, selecting, checked, onClick, onCheck, onDow
       </label>
       <div className="thumb-info">
         <div className="tname" title={item.name}>{item.name}</div>
-        <div className="tmeta">{item.width}×{item.height} · {fmtBytes(item.size)} · {ago(item.created_at)}</div>
-        {item.signals?.length > 0 && <div className="chips">{item.signals.map((f) => <span key={f} className="chip" title={f}>{signalLabel(f)}</span>)}</div>}
+        <div className="tmeta">{mediaInfo(item)} · {fmtBytes(item.size)} · {ago(item.created_at)}</div>
+        {Array.isArray(item.signals) && item.signals.length > 0 && <div className="chips">{item.signals.map((f) => <span key={f} className="chip" title={f}>{signalLabel(f)}</span>)}</div>}
       </div>
       {!selecting && (
         <div className="row-actions">
@@ -807,7 +859,8 @@ function JobCard({ job, onRetry, onClear }) {
       </div>
       <div className="thumb-info">
         <div className="tname">{job.name}</div>
-        <div className="tmeta">{jobLabel(job)}</div>
+        <div className="tmeta">{jobLabel(job)}{progressPercent(job) != null && ` · ${progressPercent(job)}%`}</div>
+        {job.hdr && <p className="tmeta">Video HDR sẽ được chuyển sang màu chuẩn để hiển thị đúng trên mạng xã hội.</p>}
         {job.status === 'error' ? <ErrorActions job={job} onRetry={onRetry} onClear={onClear} /> : <Bar job={job} />}
       </div>
     </div>
@@ -815,10 +868,19 @@ function JobCard({ job, onRetry, onClear }) {
 }
 
 function ErrorActions({ job, onRetry, onClear }) {
+  const cutoff = Number(job.retry_until) * 1000;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!(cutoff > Date.now())) return;
+    const timer = setTimeout(() => setNow(Date.now()), cutoff - Date.now() + 1);
+    return () => clearTimeout(timer);
+  }, [cutoff]);
   return (
     <div className="retry-actions">
-      <label className="btn press retry-file">Tải lại ảnh<input aria-label="Tải lại ảnh" type="file" accept="image/*"
-        onChange={e => { onRetry(job, e.target.files); e.target.value = ''; }} /></label>
+      {cutoff > now
+        ? <button className="btn press" onClick={() => onRetry(job)}>Chọn nhạc khác</button>
+        : <label className="btn press retry-file">Thử lại<input aria-label="Chọn lại tệp để thử lại" type="file" accept={mediaAccept}
+          onChange={e => { if (e.target.files.length) onRetry(job, e.target.files); e.target.value = ''; }} /></label>}
       <button className="icon-btn danger press" aria-label="Xoá mục lỗi" onClick={() => onClear(job)}><TrashIcon /></button>
     </div>
   );
@@ -826,16 +888,23 @@ function ErrorActions({ job, onRetry, onClear }) {
 
 function jobLabel(job) {
   if (job.error) return job.error;
+  const phases = {
+    waiting_music: 'Đang chờ nhạc', downloading: 'Đang tải nhạc từ link', extracting: 'Đang tách tiếng', measuring: 'Đang đo âm lượng',
+    encoding: 'Đang xuất video', checking: 'Đang kiểm chất lượng', uploading: 'Đang lưu lên S3',
+  };
+  if (phases[job.stage] && job.status !== 'done') return phases[job.stage];
   if (job.status === 'queued' && job.position) return `Đang chờ · vị trí ${job.position}`;
-  if (job.status === 'uploading' && !job.local) return 'Đang lưu ảnh lên S3';
+  if (job.status === 'uploading' && !job.local) return 'Đang lưu tệp lên S3';
+  if (job.status === 'processing' && job.kind === 'video') return 'Đang lồng nhạc';
+  if (job.status === 'processing' && job.kind === 'extract') return 'Đang nhập nhạc';
   return STAGE[job.status].text;
 }
 
 function Bar({ job }) {
   if (job.status === 'queued' || job.status === 'error') return null;
-  const percent = job.local ? Math.round(job.progress * 100) : undefined;
-  return <div className={'bar' + (job.local ? '' : ' indeterminate')} role="progressbar" aria-label={jobLabel(job)}
-    aria-valuenow={percent}><span style={job.local ? { transform: `scaleX(${job.progress})` } : undefined} /></div>;
+  const percent = progressPercent(job);
+  return <div className={'bar' + (percent != null ? '' : ' indeterminate')} role="progressbar" aria-label={jobLabel(job)}
+    aria-valuenow={percent}><span style={percent != null ? { transform: `scaleX(${percent / 100})` } : undefined} /></div>;
 }
 
 function QueueView({ jobs, folders, onRetry, onClear }) {
@@ -846,11 +915,11 @@ function QueueView({ jobs, folders, onRetry, onClear }) {
       <div className="section-head">
         <div>
           <h1>Hàng chờ</h1>
-          <p className="muted">{active.length ? `${active.length} ảnh đang chờ hoặc đang xử lý` : jobs.length ? 'Có ảnh cần tải lại' : 'Mọi ảnh đã xử lý xong'}</p>
+          <p className="muted">{active.length ? `${active.length} tệp đang chờ hoặc đang xử lý` : jobs.length ? 'Có tệp cần tải lại' : 'Mọi tệp đã xử lý xong'}</p>
         </div>
       </div>
       {!jobs.length ? (
-        <Empty face="sleepy" title="Không có ảnh nào đang chờ" text="Khi tải ảnh lên, bạn có thể theo dõi tiến độ ở đây." />
+        <Empty face="sleepy" title="Không có tệp nào đang chờ" text="Khi tải tệp lên, bạn có thể theo dõi tiến độ ở đây." />
       ) : (
         <ol className="queue">
           {jobs.map((j, i) => {
@@ -860,10 +929,11 @@ function QueueView({ jobs, folders, onRetry, onClear }) {
                 <img key={st.art} className="qface job-face" src={art(st.art)} alt="" width="56" height="56" />
                 <div className="qmain">
                   <div className="tname">{j.name}</div>
+                  {j.hdr && <p className="tmeta">Video HDR sẽ được chuyển sang màu chuẩn để hiển thị đúng trên mạng xã hội.</p>}
                   <div className="tmeta">{jobLabel(j)} · {name(j.folder_id)} · {fmtBytes(j.size)}</div>
                   <Bar job={j} />
                 </div>
-                {j.status === 'error' ? <ErrorActions job={j} onRetry={onRetry} onClear={onClear} /> : j.local && <span className="qpct">{Math.round(j.progress * 100)}%</span>}
+                {j.status === 'error' ? <ErrorActions job={j} onRetry={onRetry} onClear={onClear} /> : progressPercent(j) != null && <span className="qpct">{progressPercent(j)}%</span>}
               </li>
             );
           })}
@@ -913,12 +983,28 @@ function Overlay({ label, closing, onCancel, children }) {
 function Preview({ item, onClose, onDownload, onRename, onDelete }) {
   const [closing, exit] = useExit();
   const close = useCallback(() => exit(onClose), [exit, onClose]);
+  const [provenance, setProvenance] = useState(null);
+  const [sourceError, setSourceError] = useState('');
+  useEffect(() => {
+    if (item.media !== 'audio' || !['facebook', 'tiktok'].includes(item.source)) return;
+    const controller = new AbortController();
+    request('music', 'GET', undefined, controller.signal).then(({ items }) => {
+      if (!controller.signal.aborted) setProvenance(items.find(track => track.id === item.id) || null);
+    }).catch(error => { if (!controller.signal.aborted) setSourceError(error.message); });
+    return () => controller.abort();
+  }, [item.id, item.source, item.media]);
   return (
     <Overlay label={item.name} closing={closing} onCancel={close}>
       <div className="lightbox" onClick={(e) => e.stopPropagation()}>
-        <div className="lb-img"><SmartImg src={item.download_url} alt={item.name} /></div>
+        <div className="lb-img">{item.media === 'video' || item.media === 'audio'
+          ? <div className={'media-preview ' + item.media}>{item.media === 'audio' && <img src={item.thumb_url} alt="" />}<MediaPlayer key={item.id} item={item} /></div>
+          : <SmartImg src={item.download_url} alt={item.name} />}</div>
         <div className="lb-bar">
-          <div><div className="tname">{item.name}</div><div className="tmeta">{item.width}×{item.height} · {fmtBytes(item.size)}</div></div>
+          <div><div className="tname">{item.name}</div><div className="tmeta">{mediaInfo(item)} · {fmtBytes(item.size)}</div>
+            {item.media === 'audio' && item.source && <p className="tmeta">Nguồn: {({ facebook: 'Facebook', tiktok: 'TikTok', video: 'Tiếng gốc của video', upload: 'Tệp tải lên' })[item.source] || item.source}</p>}
+            {provenance?.source_note && <p className="tmeta">{provenance.source_note}</p>}
+            {sourceError && <p className="tmeta" role="status">Chưa tải được thông tin nguồn. {sourceError}</p>}
+            {provenance?.source_url && /^https:\/\//i.test(provenance.source_url) && <a href={provenance.source_url} target="_blank" rel="noopener noreferrer">Xem nguồn nhạc</a>}</div>
           <div className="bulk-actions">
             <button className="btn primary press" onClick={onDownload}><DownloadIcon /> Tải về</button>
             <button className="icon-btn press" onClick={onRename} aria-label="Đổi tên"><EditIcon /></button>
@@ -931,7 +1017,7 @@ function Preview({ item, onClose, onDownload, onRename, onDelete }) {
   );
 }
 
-function DeleteModal({ items = [], label = 'Xoá ảnh', title = `Xoá ${items.length} ảnh?`, text = 'Ảnh sẽ bị xoá khỏi S3 và không khôi phục được.', onCancel, onConfirm }) {
+function DeleteModal({ items = [], label = 'Xoá tệp', title = `Xoá ${items.length} tệp?`, text = 'Tệp sẽ bị xoá khỏi S3 và không khôi phục được.', onCancel, onConfirm }) {
   const [holding, setHolding] = useState(false);
   const [closing, exit] = useExit();
   const timer = useRef(null);
@@ -1009,10 +1095,10 @@ function RenameModal({ items, onCancel, onSave }) {
   const [closing, exit] = useExit();
   const cancel = () => exit(onCancel);
   return (
-    <Overlay label="Đổi tên ảnh" closing={closing} onCancel={cancel}>
+    <Overlay label="Đổi tên tệp" closing={closing} onCancel={cancel}>
       <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); const m = Object.fromEntries(items.map((it, i) => [it.id, names[i]])); exit(() => onSave(m)); }}>
         <img src={art('f-wink')} alt="" width="96" height="96" />
-        <h2>{single ? 'Đổi tên ảnh' : `Đổi tên ${items.length} ảnh`}</h2>
+        <h2>{single ? 'Đổi tên tệp' : `Đổi tên ${items.length} tệp`}</h2>
         <input autoFocus value={v} onChange={(e) => setV(e.target.value.replace(/[\\/:*?"<>|]/g, ''))} aria-label="Tên mới" />
         <p className="muted small">{single ? names[0] : `${names[0]}, ${names[1]}${names.length > 2 ? ', …' : ''}`}</p>
         <div className="modal-actions">

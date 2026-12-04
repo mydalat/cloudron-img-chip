@@ -5,14 +5,14 @@ import { confirmText, idleSelection, resultText, selectionReducer, settleText, s
 test('the confirmation names one folder and counts the images', () => {
   assert.deepEqual(confirmText([{ name: 'Banner', item_count: 12 }]), {
     title: 'Xoá thư mục «Banner»?',
-    text: 'Xoá thư mục «Banner» và 12 ảnh bên trong. Ảnh bị xoá khỏi kho, không khôi phục được.',
+    text: 'Xoá thư mục «Banner» và 12 tệp bên trong. Tệp bị xoá khỏi kho, không khôi phục được.',
   });
   assert.equal(confirmText([{ name: 'Trống', item_count: 0 }]).text, 'Thư mục «Trống» đang trống. Xoá rồi thì không khôi phục được.');
 });
 
 test('the confirmation counts several folders and all their images', () => {
   const t = confirmText([{ name: 'A', item_count: 100 }, { name: 'B', item_count: 28 }, { name: 'C', item_count: 0 }]);
-  assert.deepEqual(t, { title: 'Xoá 3 thư mục?', text: 'Xoá 3 thư mục và 128 ảnh bên trong. Ảnh bị xoá khỏi kho, không khôi phục được.' });
+  assert.deepEqual(t, { title: 'Xoá 3 thư mục?', text: 'Xoá 3 thư mục và 128 tệp bên trong. Tệp bị xoá khỏi kho, không khôi phục được.' });
 });
 
 test('the result says what was deleted, what was busy and what failed', () => {
@@ -20,7 +20,7 @@ test('the result says what was deleted, what was busy and what failed', () => {
   assert.deepEqual(resultText({ deleted: ['f1'], skipped: [], failed: [] }, name), { text: 'Đã xoá thư mục «Banner»', face: 'wink' });
   assert.deepEqual(resultText({ deleted: ['f1', 'f2'], skipped: [{ id: 'f3', reason: 'folder_busy' }, { id: 'f4', reason: 'not_found' }],
     failed: [{ id: 'f5', reason: 's3_error' }] }, name), {
-    text: 'Đã xoá 2 thư mục; 1 thư mục đang có ảnh tải lên hoặc đang xử lý, thử lại sau; 1 thư mục chưa xoá hết ảnh, thử lại sau',
+    text: 'Đã xoá 2 thư mục; 1 thư mục đang có tệp tải lên hoặc đang xử lý, thử lại sau; 1 thư mục chưa xoá hết tệp, thử lại sau',
     face: 'dizzy',
   });
   assert.equal(resultText({ deleted: [], skipped: [{ id: 'f4', reason: 'not_found' }], failed: [] }, name).text, 'Thư mục đã được xoá trước đó');
@@ -29,7 +29,7 @@ test('the result says what was deleted, what was busy and what failed', () => {
 test('each reason gets its own words; only images S3 refused say "not all images deleted"', () => {
   const r = resultText({ deleted: [], skipped: [{ id: 'a', reason: 'folder_deleting' }],
     failed: [{ id: 'b', reason: 's3_unavailable' }, { id: 'c', reason: 'timeout' }] }, () => '');
-  assert.equal(r.text, '1 thư mục đang được xoá ở nơi khác; 1 thư mục chưa xoá được vì kho ảnh không phản hồi, thử lại sau; 1 thư mục còn ảnh chưa xoá, bấm xoá lại để tiếp tục');
+  assert.equal(r.text, '1 thư mục đang được xoá ở nơi khác; 1 thư mục chưa xoá được vì kho tệp không phản hồi, thử lại sau; 1 thư mục còn tệp chưa xoá, bấm xoá lại để tiếp tục');
   assert.equal(r.face, 'dizzy');
   assert.equal(resultText({ deleted: [], skipped: [{ id: 'a', reason: 'folder_deleting' }], failed: [] }, () => '').face, 'wink');
 });
@@ -67,7 +67,7 @@ test('folders vanishing before the answer end the delete at once, and the late a
   assert.equal(settleText(result({ skipped: [{ id: 'c', reason: 'not_found' }] }), true, () => ''), null);
   assert.deepEqual(settleText(result({ deleted: ['a'], skipped: [{ id: 'b', reason: 'folder_deleting' }] }), true, () => ''),
     { text: '1 thư mục đang được xoá ở nơi khác', face: 'wink' });
-  assert.equal(settleText(result({ failed: [{ id: 'b', reason: 'timeout' }] }), true, () => '').text, '1 thư mục còn ảnh chưa xoá, bấm xoá lại để tiếp tục');
+  assert.equal(settleText(result({ failed: [{ id: 'b', reason: 'timeout' }] }), true, () => '').text, '1 thư mục còn tệp chưa xoá, bấm xoá lại để tiếp tục');
 });
 
 test('an answer before the folders vanish says everything and ends the delete as before', () => {
@@ -75,7 +75,7 @@ test('an answer before the folders vanish says everything and ends the delete as
   s = selectionReducer(s, { type: 'done', ids: ['a', 'b'] });
   assert.equal(s, idleSelection);
   assert.deepEqual(settleText(result({ skipped: [{ id: 'c', reason: 'folder_busy' }] }), false, () => ''),
-    { text: 'Đã xoá 2 thư mục; 1 thư mục đang có ảnh tải lên hoặc đang xử lý, thử lại sau', face: 'dizzy' });
+    { text: 'Đã xoá 2 thư mục; 1 thư mục đang có tệp tải lên hoặc đang xử lý, thử lại sau', face: 'dizzy' });
   // The events that follow change nothing.
   assert.equal(selectionReducer(s, { type: 'keep', ids: new Set() }), idleSelection);
 });

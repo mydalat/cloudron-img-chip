@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { jobsAfterSnapshot, primaryFor } from './media.js';
 import { preload, request, subscribe } from './api.js';
 import { applyDeleted, applyFolderDeleted, applyRenamed, withLatestName, withoutFolders } from './library-events.js';
 
@@ -15,8 +16,11 @@ export function useLibrary(folderId, toast) {
     settledRef.current.set(job.id, job);
     if (settledRef.current.size > 500) settledRef.current.delete(settledRef.current.keys().next().value);
   };
-  const accept = job => setData(prev => settledRef.current.has(job.id) || prev.jobs.some(j => j.id === job.id)
-    || prev.items.some(it => it.id === job.item_id) ? prev : { ...prev, jobs: [job, ...prev.jobs] });
+  const accept = job => {
+    if (job.status === 'done') { settle(job); return; }
+    setData(prev => settledRef.current.has(job.id) || prev.jobs.some(j => j.id === job.id)
+      || prev.items.some(it => it.id === job.item_id) ? prev : { ...prev, jobs: [job, ...prev.jobs] });
+  };
 
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -35,10 +39,6 @@ export function useLibrary(folderId, toast) {
     };
     const read = path => request(path, 'GET', undefined, controller.signal);
     // A finished job keeps its card until the image's thumbnail is decoded; then both change in one update.
-    // The item's own job is the one that names it (item_id) or, before its "done" event, the job of the same folder
-    // stamped with the same created_at that is uploading it. Other jobs are left alone.
-    const ownJob = item => j => j.item_id === item.id
-      || (j.status === 'uploading' && j.folder_id === item.folder_id && j.created_at === item.created_at);
     // Images deleted or renamed while this folder is open: a thumbnail still decoding must not bring one back, nor
     // insert it under its old name.
     const gone = new Set();
@@ -47,13 +47,13 @@ export function useLibrary(folderId, toast) {
       if (controller.signal.aborted || gone.has(found.id)) return;
       const item = withLatestName(found, names);
       setData(prev => {
-        const isOwn = ownJob(item);
-        const jobs = prev.jobs.filter(j => !isOwn(j));
+        const jobs = prev.jobs.filter(j => !primaryFor(item, j));
         if (prev.folderId !== item.folder_id) return { ...prev, jobs };
         return { ...prev, jobs, items: [item, ...prev.items.filter(it => it.id !== item.id)] };
       });
       refreshFolders();
     });
+    let ticks = new Map();
     let pending = false;
     let version = 0;
     let lastError = '';
@@ -64,6 +64,7 @@ export function useLibrary(folderId, toast) {
       let started;
       do {
         started = version;
+        ticks = new Map();
         try {
           const status = await read('status');
           const [folders, jobs, items] = status.s3_configured
@@ -72,11 +73,12 @@ export function useLibrary(folderId, toast) {
           if (controller.signal.aborted || started !== version) continue;
           // Finished jobs still waiting for their thumbnail keep their card; their items join through swapIn.
           const prev = dataRef.current;
-          const waiting = prev.folderId === folderId ? prev.jobs.filter(j => j.status === 'done') : [];
+          const waiting = prev.folderId === folderId ? prev.jobs.filter(j => j.folder_id === folderId && j.status === 'done') : [];
           const held = new Set(waiting.map(j => j.item_id));
+          const currentJobs = jobsAfterSnapshot(jobs.jobs, ticks);
           setData({
             folders: withoutFolders(folders.folders, goneFolders), status, folderId,
-            jobs: [...jobs.jobs, ...waiting.filter(j => !jobs.jobs.some(x => x.id === j.id))],
+            jobs: [...currentJobs, ...waiting.filter(j => !currentJobs.some(x => x.id === j.id))],
             items: items.items.filter(it => !held.has(it.id)),
           });
           for (const it of items.items) if (held.has(it.id)) swapIn(it);
@@ -95,6 +97,7 @@ export function useLibrary(folderId, toast) {
       connected: sync,
       poll: () => { if (!pending) sync(); },
       job(job) {
+        if (pending) ticks.set(job.id, job);
         if (job.status === 'done') {
           settle(job);
           // In the open folder the card stays (as "done") until its image is ready; the item handler removes it.
@@ -103,11 +106,19 @@ export function useLibrary(folderId, toast) {
             : { ...prev, jobs: prev.jobs.filter(j => j.id !== job.id) });
           return;
         }
-        setData(prev => ({ ...prev, jobs: [job, ...prev.jobs.filter(j => j.id !== job.id)] }));
+        setData(prev => {
+          const seen = prev.jobs.find(j => j.id === job.id);
+          if (seen && (seen.revision ?? 0) > (job.revision ?? 0)) return prev;
+          return { ...prev, jobs: [job, ...prev.jobs.filter(j => j.id !== job.id)] };
+        });
+      },
+      job_deleted({ id }) {
+        setData(prev => ({ ...prev, jobs: prev.jobs.filter(job => job.id !== id) }));
         if (pending) version++;
       },
       // Events carry what changed; a full reload happens only on (re)connect, on the polling fallback and on request.
       item(item) {
+        if (pending) version++;
         swapIn(item);
       },
       // Another tab (or person) renamed or deleted images, or created a folder. A full read already in flight may

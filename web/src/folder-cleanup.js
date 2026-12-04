@@ -30,5 +30,5 @@ export function cleanupChooseLabel(count) {
 export function cleanupText(folders) {
   if (!folders.length) return 'Không có thư mục nào';
   const images = folders.reduce((n, f) => n + (f.item_count || 0), 0);
-  return `${folders.length} thư mục, ${images} ảnh`;
+  return `${folders.length} thư mục, ${images} tệp`;
 }

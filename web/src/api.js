@@ -1,8 +1,8 @@
 const messages = {
-  413: 'Ảnh vượt quá dung lượng cho phép, không gửi được.',
-  415: 'Tệp không phải ảnh được hỗ trợ hoặc vượt quá 25 megapixel.',
-  503: 'Chưa thể nhận ảnh. Hãy kiểm tra cấu hình S3.',
-  507: 'Máy chủ không còn đủ dung lượng để nhận ảnh.',
+  413: 'Tệp vượt quá dung lượng cho phép, không gửi được.',
+  415: 'Định dạng hoặc kích thước tệp không được hỗ trợ.',
+  503: 'Chưa thể nhận tệp. Hãy kiểm tra cấu hình S3.',
+  507: 'Máy chủ không còn đủ dung lượng để nhận tệp.',
 };
 const offline = 'Không kết nối được với máy chủ. Hãy kiểm tra kết nối và thử lại.';
 const signedOut = 'Phiên đăng nhập đã hết. Hãy tải lại trang để đăng nhập lại.';
@@ -35,11 +35,15 @@ export async function request(path, method = 'GET', data, signal) {
 
 // A server that refuses an oversized upload early may close the connection while the browser is still sending, and a
 // proxy then reports 502 or the request simply fails. For a file over the limit that means "too large", not "offline".
-export function upload(folderId, file, progress, maxBytes, clientUploadId) {
+export function upload(folderId, file, progress, maxBytes, clientUploadId, fields = {}, signal) {
   const tooLarge = () => maxBytes && file.size > maxBytes;
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/folders/' + encodeURIComponent(folderId) + '/uploads');
+    const abort = () => xhr.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    xhr.onloadend = () => signal?.removeEventListener('abort', abort);
+    xhr.open('POST', '/api/folders/' + encodeURIComponent(folderId) + '/uploads?media=1');
     xhr.responseType = 'json';
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) progress(event.loaded / event.total);
@@ -47,11 +51,13 @@ export function upload(folderId, file, progress, maxBytes, clientUploadId) {
     xhr.onerror = xhr.onabort = () => reject(tooLarge() ? responseError(413) : new Error(offline));
     xhr.onload = () => {
       if (xhr.status === 202 && xhr.response?.id) resolve(xhr.response);
+      else if (xhr.status === 401 || (xhr.status === 200 && !xhr.response)) reject(Object.assign(new Error(signedOut), { code: 'signed_out' }));
       else if (xhr.status === 502 && tooLarge()) reject(responseError(413));
       else reject(responseError(xhr.status, xhr.response));
     };
     const form = new FormData();
     if (clientUploadId) form.append('client_upload_id', clientUploadId); // before the file: read without buffering it
+    for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
     form.append('file', file);
     xhr.send(form);
   });

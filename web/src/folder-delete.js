@@ -4,17 +4,17 @@ export const FOLDERS_PER_REQUEST = 100;
 
 export function confirmText(folders) {
   const images = folders.reduce((n, f) => n + (f.item_count || 0), 0);
-  const lost = 'Ảnh bị xoá khỏi kho, không khôi phục được.';
+  const lost = 'Tệp bị xoá khỏi kho, không khôi phục được.';
   if (folders.length === 1) {
     const name = `«${folders[0].name}»`;
     return {
       title: `Xoá thư mục ${name}?`,
-      text: images ? `Xoá thư mục ${name} và ${images} ảnh bên trong. ${lost}` : `Thư mục ${name} đang trống. Xoá rồi thì không khôi phục được.`,
+      text: images ? `Xoá thư mục ${name} và ${images} tệp bên trong. ${lost}` : `Thư mục ${name} đang trống. Xoá rồi thì không khôi phục được.`,
     };
   }
   return {
     title: `Xoá ${folders.length} thư mục?`,
-    text: images ? `Xoá ${folders.length} thư mục và ${images} ảnh bên trong. ${lost}` : `Xoá ${folders.length} thư mục trống. Xoá rồi thì không khôi phục được.`,
+    text: images ? `Xoá ${folders.length} thư mục và ${images} tệp bên trong. ${lost}` : `Xoá ${folders.length} thư mục trống. Xoá rồi thì không khôi phục được.`,
   };
 }
 
@@ -25,11 +25,11 @@ export function resultText({ deleted, skipped, failed }, nameOf) {
   if (deleted.length === 1) parts.push(`Đã xoá thư mục «${nameOf(deleted[0])}»`);
   else if (deleted.length) parts.push(`Đã xoá ${deleted.length} thư mục`);
   const notes = [
-    [count(skipped, 'folder_busy'), 'đang có ảnh tải lên hoặc đang xử lý, thử lại sau'],
+    [count(skipped, 'folder_busy'), 'đang có tệp tải lên hoặc đang xử lý, thử lại sau'],
     [count(skipped, 'folder_deleting'), 'đang được xoá ở nơi khác'],
-    [count(failed, 's3_error'), 'chưa xoá hết ảnh, thử lại sau'],
-    [count(failed, 's3_unavailable'), 'chưa xoá được vì kho ảnh không phản hồi, thử lại sau'],
-    [count(failed, 'timeout'), 'còn ảnh chưa xoá, bấm xoá lại để tiếp tục'],
+    [count(failed, 's3_error'), 'chưa xoá hết tệp, thử lại sau'],
+    [count(failed, 's3_unavailable'), 'chưa xoá được vì kho tệp không phản hồi, thử lại sau'],
+    [count(failed, 'timeout'), 'còn tệp chưa xoá, bấm xoá lại để tiếp tục'],
   ];
   for (const [n, what] of notes) if (n) parts.push(`${n} thư mục ${what}`);
   if (!parts.length) parts.push('Thư mục đã được xoá trước đó');

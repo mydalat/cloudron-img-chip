@@ -33,7 +33,7 @@ test('an unknown range is refused', () => {
 });
 
 test('the preview counts folders and images', () => {
-  assert.equal(cleanupText(folders.filter(f => ['old', 'past7'].includes(f.id))), '2 thư mục, 14 ảnh');
+  assert.equal(cleanupText(folders.filter(f => ['old', 'past7'].includes(f.id))), '2 thư mục, 14 tệp');
   assert.equal(cleanupText([]), 'Không có thư mục nào');
 });
 
