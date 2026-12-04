@@ -521,6 +521,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .drive-empty { display: grid; gap: 8px; justify-items: start; padding: 12px; color: var(--muted); font-size: 14px; }
 .drive-more { display: grid; padding: 4px; }
 .drive-count { margin: 0; }
+.drive-count-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.drive-count-row .drive-clear { flex-shrink: 0; min-height: 44px; }
 @media (hover: hover) and (pointer: fine) { .drive-open:hover, .drive-crumbs button:hover { background: var(--tile); } }
 .drive-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }
 .drive-title { font-weight: 700; min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

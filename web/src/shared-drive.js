@@ -11,32 +11,65 @@ export function listPath({ drive, folder = '', query = '', page = '', into = '' 
   return 'drive/list?' + params.toString();
 }
 
-// The choice survives moving between folders, so it is a Map of id → item rather than a set of the visible rows.
-export function toggle(chosen, item) {
-  const next = new Map(chosen);
-  if (next.has(item.id)) next.delete(item.id);
-  else if (item.supported && item.media !== 'folder') next.set(item.id, item);
-  return next;
+// The choice is one set of files across the whole dialog (a Map of id → item, so it survives moving between folders).
+// Each file remembers the place it was chosen in, a folder or a search (placeKey): «Bỏ chọn tất cả» in a place drops
+// every file chosen there, the pages not loaded again included. full: the places whose every file was chosen through
+// «Chọn tất cả» (all pages fetched first), so their box stays ticked when only the first page is shown again.
+export function placeKey({ drive, folder = '', query = '' }) {
+  const q = String(query || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return q ? drive + '?q=' + q : drive + '/' + (folder && folder !== drive ? folder : '');
 }
 
-// «Chọn tất cả trong thư mục»: every importable file shown in this place, on or off; other folders' picks stay.
-export function setAll(chosen, items, on) {
-  const next = new Map(chosen);
-  for (const it of importable(items)) {
-    if (on) next.set(it.id, it);
-    else next.delete(it.id);
-  }
-  return next;
+export function emptySelection() {
+  return { chosen: new Map(), full: new Set() };
 }
 
 export function importable(items) {
   return (items || []).filter(it => it.supported && it.media !== 'folder');
 }
 
-export function placeState(chosen, items) {
+export function toggle(sel, item, place) {
+  const chosen = new Map(sel.chosen);
+  const full = new Set(sel.full);
+  const had = chosen.get(item.id);
+  if (had) {
+    chosen.delete(item.id);
+    full.delete(place);
+    full.delete(had.place);
+  } else if (item.supported && item.media !== 'folder') chosen.set(item.id, { ...item, place });
+  return { chosen, full };
+}
+
+// «Chọn tất cả» on: every importable file of items now belongs to this place (complete: they are all it holds). Off: every
+// file chosen in this place, and those shown here that were chosen elsewhere; files of other places stay.
+export function setAll(sel, items, on, place, complete = false) {
+  const chosen = new Map(sel.chosen);
+  const full = new Set(sel.full);
+  if (on) {
+    for (const it of importable(items)) chosen.set(it.id, { ...it, place });
+    if (complete) full.add(place);
+  } else {
+    for (const [id, it] of chosen) if (it.place === place) chosen.delete(id);
+    for (const it of items || []) chosen.delete(it.id);
+    full.delete(place);
+  }
+  return { chosen, full };
+}
+
+// The box of a place: ticked when every file shown is chosen and nothing more is left to load (or the whole place was
+// chosen); half when some of its files are chosen, shown or not.
+export function placeState(sel, items, place, more = false) {
   const files = importable(items);
-  const picked = files.filter(it => chosen.has(it.id)).length;
-  return { files: files.length, picked, all: files.length > 0 && picked === files.length, some: picked > 0 && picked < files.length };
+  const shown = files.filter(it => sel.chosen.has(it.id)).length;
+  let here = 0;
+  for (const it of sel.chosen.values()) if (it.place === place) here++;
+  const all = files.length > 0 && shown === files.length && (!more || sel.full.has(place));
+  return { files: files.length, all, some: !all && (shown > 0 || here > 0) };
+}
+
+// Import only once a pending «Chọn tất cả» has landed: never send fewer files than the dialog shows as chosen.
+export function canImport(choice, { busy = false, selecting = false } = {}) {
+  return !busy && !selecting && choice.count > 0 && !choice.tooMany;
 }
 
 export function sharedChoice(chosen, max = Infinity) {

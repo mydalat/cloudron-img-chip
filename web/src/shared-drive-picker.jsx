@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from './api.js';
 import { mediaLabel, rowNote, sizeLabel } from './drive.js';
-import { appendPage, collectAll, importLabel, listPath, placeState, setAll, sharedChoice, toggle } from './shared-drive.js';
+import { appendPage, canImport, collectAll, emptySelection, importLabel, listPath, placeKey, placeState, setAll, sharedChoice, toggle }
+  from './shared-drive.js';
 
 const Svg = (d) => function Icon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>; };
 const BackIcon = Svg(<path d="M15 18l-6-6 6-6" />);
@@ -30,7 +31,8 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   const [list, setList] = useState({ items: [], next: '', crumbs: [], loading: false, error: '' });
-  const [chosen, setChosen] = useState(() => new Map());
+  const [sel, setSel] = useState(emptySelection);
+  const [selecting, setSelecting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const loader = useRef(null);
@@ -39,8 +41,10 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
   const back = useRef(null);
   const moved = useRef(false);
   const crumbs = useRef(null);
-  const choice = sharedChoice(chosen, maxFiles);
-  const here = placeState(chosen, list.items);
+  const choice = sharedChoice(sel.chosen, maxFiles);
+  const key = place && placeKey({ drive: place.drive.id, folder: place.folder, query: search });
+  const here = placeState(sel, list.items, key, Boolean(list.next));
+  const ready = canImport(choice, { busy, selecting });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -60,6 +64,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
     loader.current?.abort();
     const controller = new AbortController();
     loader.current = controller;
+    setSelecting(false);
     setList(prev => ({ ...(page ? prev : { items: [], next: '', crumbs: [] }), loading: true, error: '' }));
     try {
       const data = await request(listPath({ drive: place.drive.id, folder: place.folder, query: search, page, into: folderId }),
@@ -73,7 +78,7 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
   }
 
   useEffect(() => {
-    if (!place) { loader.current?.abort(); setList({ items: [], next: '', crumbs: [], loading: false, error: '' }); return; }
+    if (!place) { loader.current?.abort(); setSelecting(false); setList({ items: [], next: '', crumbs: [], loading: false, error: '' }); return; }
     scroller.current?.scrollTo?.(0, 0);
     load('');
   }, [place?.drive.id, place?.folder, search]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -119,12 +124,14 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
     else go(null);
   }
 
-  // «Chọn tất cả»: on also covers the pages not loaded yet (they are fetched first, the list shows them too).
+  // «Chọn tất cả»: on also covers the pages not loaded yet (they are fetched first, the list shows them too); import
+  // waits until they are ticked. Off drops every file chosen in this place, shown or not.
   async function tickAll(on) {
-    if (!on || !list.next) { setChosen(c => setAll(c, list.items, on)); return; }
+    if (!on || !list.next) { setSel(s => setAll(s, list.items, on, key, true)); return; }
     loader.current?.abort();
     const controller = new AbortController();
     loader.current = controller;
+    setSelecting(true);
     setList(prev => ({ ...prev, loading: true, error: '' }));
     const fetchPage = page => request(listPath({ drive: place.drive.id, folder: place.folder, query: search, page, into: folderId }),
       'GET', undefined, controller.signal);
@@ -132,14 +139,16 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
       const all = await collectAll(fetchPage, list.items, list.next, maxFiles);
       if (controller.signal.aborted) return;
       setList(prev => ({ ...prev, items: all.items, next: all.next, loading: false }));
-      setChosen(c => setAll(c, all.items, true));
+      setSel(s => setAll(s, all.items, true, key, !all.next));
     } catch (err) {
-      if (!controller.signal.aborted) setList(prev => ({ ...prev, loading: false, error: err.message }));
+      if (!controller.signal.aborted) setList(prev => ({ ...prev, loading: false, error: err.message, errorCode: err.code }));
+    } finally {
+      if (loader.current === controller) setSelecting(false);
     }
   }
 
   async function submit() {
-    if (!choice.count || choice.tooMany) return;
+    if (!ready) return;
     setBusy(true); setError('');
     try {
       await onChoose({ source: 'shared', file_ids: choice.ids, videos: choice.videos, count: choice.count });
@@ -193,10 +202,10 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
                 <NextIcon />
               </button>
             </li>
-            : <li key={it.id} className={'drive-row' + (it.supported ? '' : ' off') + (chosen.has(it.id) ? ' picked' : '')}>
+            : <li key={it.id} className={'drive-row' + (it.supported ? '' : ' off') + (sel.chosen.has(it.id) ? ' picked' : '')}>
               <label>
-                <span className="check on"><input type="checkbox" disabled={!it.supported} checked={chosen.has(it.id)}
-                  onChange={() => setChosen(c => toggle(c, it))} /><span /></span>
+                <span className="check on"><input type="checkbox" disabled={!it.supported} checked={sel.chosen.has(it.id)}
+                  onChange={() => setSel(s => toggle(s, it, key))} /><span /></span>
                 <Thumb item={it} />
                 <span className="drive-name"><span className="drive-file" title={it.name}>{it.name}</span>
                   <span className="tmeta">{[mediaLabel(it), sizeLabel(it.size), rowNote(it)].filter(Boolean).join(' · ')}</span></span>
@@ -210,13 +219,16 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel }) {
             <button type="button" className="btn press" onClick={() => load(list.next)}>Tải thêm</button></li>}
         </ul>
       </div>
-      <p className="tmeta drive-count" aria-live="polite">{choice.count
-        ? 'Đã chọn ' + choice.count + ' tệp' + (choice.videos ? ', có ' + choice.videos + ' video: bước sau chọn nhạc để lồng hoặc chỉ tách tiếng.' : '.')
-        : 'Chưa chọn tệp nào. Lựa chọn được giữ khi đổi thư mục.'}</p>
+      <div className="drive-count-row">
+        <p className="tmeta drive-count" aria-live="polite">{selecting ? 'Đang chọn tất cả tệp trong thư mục…' : choice.count
+          ? 'Đã chọn ' + choice.count + ' tệp' + (choice.videos ? ', có ' + choice.videos + ' video: bước sau chọn nhạc để lồng hoặc chỉ tách tiếng.' : '.')
+          : 'Chưa chọn tệp nào. Lựa chọn được giữ khi đổi thư mục.'}</p>
+        {choice.count > 0 && !selecting && <button type="button" className="btn press drive-clear" onClick={() => setSel(emptySelection())}>Bỏ chọn hết</button>}
+      </div>
       {choice.tooMany && <p className="music-error" role="alert">Mỗi lần nhập tối đa {maxFiles} tệp, hãy bỏ chọn bớt.</p>}
       {error && <p className="music-error" role="alert">{error}</p>}
     </div>
     <div className="modal-actions"><button type="button" className="btn press" onClick={onCancel}>Đóng</button>
-      <button className="btn primary press" disabled={busy || !choice.count || choice.tooMany}>{busy ? 'Đang gửi…' : importLabel(choice)}</button></div>
+      <button className="btn primary press" disabled={!ready}>{busy ? 'Đang gửi…' : selecting ? 'Đang chọn…' : importLabel(choice)}</button></div>
   </form>;
 }
