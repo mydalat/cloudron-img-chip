@@ -26,6 +26,12 @@ export function mediaLabel(item) {
   return ({ image: 'Ảnh', video: 'Video', audio: 'Nhạc', folder: 'Thư mục', native: 'Google Docs', file: 'Tệp' })[item.media] || 'Tệp khác';
 }
 
+// Extra words after the type and size: why a row cannot be imported, or where a track goes when it is not the open folder.
+export function rowNote(item) {
+  if (item.reason) return item.reason;
+  return item.to_music ? 'vào thư mục nhạc' : '';
+}
+
 // The dialog's link field accepts what people paste: surrounding spaces or a leading "Link: " are not part of the URL.
 export function cleanLink(text) {
   const match = String(text || '').match(/https?:\/\/\S+/);

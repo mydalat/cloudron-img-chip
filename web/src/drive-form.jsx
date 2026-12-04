@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from './api.js';
-import { choiceState, cleanLink, initialChoice, mediaLabel, submitLabel } from './drive.js';
+import { choiceState, cleanLink, initialChoice, mediaLabel, rowNote, submitLabel } from './drive.js';
 
 function size(n) {
   if (n == null) return '';
@@ -71,13 +71,13 @@ export function DriveForm({ folderId, folderName, onChoose, onCancel }) {
           <ul>{listing.items.map(it => <li key={it.id} className={'drive-row' + (it.supported ? '' : ' off')}>
             <label>
               <span className="check on"><input type="checkbox" disabled={!it.supported} checked={it.supported && chosen.has(it.id)} onChange={() => toggle(it.id)} /><span /></span>
-              <span className="drive-name">{it.name}<span className="tmeta">{[mediaLabel(it), size(it.size)].filter(Boolean).join(' · ')}{it.reason ? ' · ' + it.reason : ''}</span></span>
+              <span className="drive-name">{it.name}<span className="tmeta">{[mediaLabel(it), size(it.size), rowNote(it)].filter(Boolean).join(' · ')}</span></span>
             </label>
           </li>)}</ul>
           {listing.truncated && <p className="tmeta">Thư mục có nhiều tệp hơn số hiển thị; chỉ những tệp trên được nhập.</p>}
         </div>}
         {single && <div className={'drive-row drive-single' + (single.supported ? '' : ' off')}>
-          <span className="drive-name">{single.name}<span className="tmeta">{[mediaLabel(single), size(single.size)].filter(Boolean).join(' · ')}</span></span>
+          <span className="drive-name">{single.name}<span className="tmeta">{[mediaLabel(single), size(single.size), single.reason ? '' : rowNote(single)].filter(Boolean).join(' · ')}</span></span>
           {single.reason && <p className="music-error" role="alert">{single.reason}</p>}
         </div>}
       </fieldset>

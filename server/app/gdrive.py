@@ -119,7 +119,8 @@ def safe_url(url: str) -> str:
 
 
 def classify(entry: dict, *, music_folder: bool, limits: dict[str, int]) -> dict:
-    """What the dialog shows for one Drive entry: media kind, whether it can be imported here, and why not."""
+    """What the dialog shows for one Drive entry: media kind, whether it can be imported here, and why not.
+    Images and videos land in the open folder; tracks always land in the music folder (to_music when that differs)."""
     mime = str(entry.get("mimeType") or "")
     try:
         size = int(entry.get("size")) if entry.get("size") is not None else None
@@ -138,8 +139,6 @@ def classify(entry: dict, *, music_folder: bool, limits: dict[str, int]) -> dict
             else "Không phải ảnh, video hay nhạc."
     elif media == "image" and music_folder:
         reason = "Thư mục nhạc chỉ nhận tệp nhạc hoặc video."
-    elif media == "audio" and not music_folder:
-        reason = "Tệp nhạc chỉ nhập được vào thư mục nhạc."
     elif size is None:
         reason = "Google Drive không cho biết dung lượng tệp."
     else:
@@ -150,6 +149,7 @@ def classify(entry: dict, *, music_folder: bool, limits: dict[str, int]) -> dict
             reason = "Tệp rỗng."
     return {"id": str(entry.get("id") or ""), "name": str(entry.get("name") or ""), "size": size, "mime": mime,
             "media": media, "resource_key": rk if isinstance(rk := entry.get("resourceKey"), str) and _RESOURCE_KEY.fullmatch(rk) else None, "supported": reason is None,
+            "to_music": media == "audio" and not music_folder,  # tracks of a batch always go to the music folder
             "reason": reason, "code": code or ("unsupported_media" if reason else None)}
 
 

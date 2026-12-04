@@ -515,7 +515,7 @@ def create_app(
         return link, meta, [r for r in rows if r["id"]], truncated
 
     def drive_view(row: dict) -> dict:
-        return {k: row[k] for k in ("id", "name", "size", "mime", "media", "supported", "reason")}
+        return {k: row[k] for k in ("id", "name", "size", "mime", "media", "supported", "reason", "to_music")}
 
     @app.post("/api/folders/{folder_id}/drive/inspect", dependencies=mutating)
     async def drive_inspect(folder_id: str, body: DriveIn) -> dict[str, Any]:
@@ -549,15 +549,15 @@ def create_app(
         if len(chosen) > s.gdrive_max_files:
             raise ApiError(422, "gdrive_too_many", f"Mỗi lần nhập tối đa {s.gdrive_max_files} tệp, hãy chọn bớt.")
         music: dict[str, Any] = {k: v for k in ("music_item_id", "music_job_id") if (v := getattr(body, k))}
-        music_folder_id = None
+        music_folder_id = ensure_music()["id"] if music or any(r["to_music"] for r in chosen) else None
         if music:
             start = inputs.music_start({"music_start_s": body.music_start_s or 0})
-            music_folder_id = ensure_music()["id"]
             inputs.choose_music(state["db"], music_folder_id, music, start)
             music["music_start_s"] = start
         jobs = []
         for row in chosen:
-            job = inputs.job_record(folder_id, clean_name(row["name"]) or "drive", row["size"])
+            target = music_folder_id if row["to_music"] else folder_id
+            job = inputs.job_record(target, clean_name(row["name"]) or "drive", row["size"])
             job.update(kind="gdrive", params={"gdrive_id": row["id"], "resource_key": row["resource_key"],
                                                "gdrive_url": link.canonical, "music": music,
                                                "reserve": int(2.5 * row["size"])})
@@ -620,9 +620,9 @@ def create_app(
             raise
         fresh = inputs.job_record(job["folder_id"], job["name"], size)
         fresh["id"] = job["id"]
-        await prepare_upload(fresh, raw, dict(params.get("music") or {}), True, ignore_music=True)
+        await prepare_upload(fresh, raw, dict(params.get("music") or {}), True, ignore_music=True, audio_to_music=True)
         raw.rename(work / f"source.{fresh['ext']}")
-        return {"kind": fresh.get("kind", "clean"), "ext": fresh["ext"], "weight": fresh["weight"],
+        return {"folder_id": fresh["folder_id"], "kind": fresh.get("kind", "clean"), "ext": fresh["ext"], "weight": fresh["weight"],
                 "megapixels": fresh["megapixels"], "size": size, "depends_on": fresh.get("depends_on"),
                 "params": json.dumps({**fresh["params"], "source": "gdrive", "gdrive_url": params["gdrive_url"]},
                                      ensure_ascii=False)}
@@ -727,9 +727,11 @@ def create_app(
         except ClientGone:
             raise ApiError(400, "invalid", "Kết nối bị ngắt khi đang tải tệp lên.") from None
 
-    async def prepare_upload(job: dict, raw: Path, fields: dict, media_mode: bool, ignore_music: bool = False) -> dict | None:
+    async def prepare_upload(job: dict, raw: Path, fields: dict, media_mode: bool, ignore_music: bool = False,
+                             audio_to_music: bool = False) -> dict | None:
         """Recognise the file by its content and fill in the job. ignore_music: a Drive batch carries one music choice
-        for its videos, so the images and tracks of the same batch drop it instead of being refused."""
+        for its videos, so the images and tracks of the same batch drop it instead of being refused. audio_to_music: a
+        track found in a Drive batch moves to the music folder instead of being refused (job["folder_id"] changes)."""
         s, slots = state["settings"], state["queue"].slots
         folder = music_folder(False)
         in_music = folder is not None and folder["id"] == job["folder_id"]
@@ -748,7 +750,9 @@ def create_app(
             raise ApiError(415, "not_image", "Tệp không phải ảnh PNG, JPEG, WebP, HEIC hay AVIF.")
         info = await inputs.inspect_media(raw, s)
         if info["media"] == "audio":
-            if not in_music:
+            if not in_music and audio_to_music:
+                job["folder_id"] = ensure_music()["id"]
+            elif not in_music:
                 raise ApiError(422, "audio_needs_music_folder", "Hãy tải tệp nhạc vào thư mục nhạc.")
             if not ignore_music:
                 inputs.reject_music_options(fields)

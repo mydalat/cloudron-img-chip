@@ -257,9 +257,44 @@ def test_audio_file_link_into_music_folder(client, drive, tmp_path):
     assert r.status_code == 202, r.text
     job, = wait_jobs(client, [r.json()["jobs"][0]["id"]])
     assert (job["status"], job["kind"]) == ("done", "extract")
+
+
+
+def test_mixed_batch_in_ordinary_folder_sends_tracks_to_music(client, drive, video_bytes, tmp_path):
+    song = tmp_path / "s.m4a"
+    subprocess.run(["/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=300:duration=2",
+                    "-c:a", "aac", str(song)], check=True, timeout=15)
+    mixed_folder(drive, video_bytes)
+    drive.add("aud-AAAAAAAAAA", "bài hát.m4a", "audio/mp4", song.read_bytes(), FOLDER)
+    drive.add("bin-AAAAAAAAAA", "khong-duoi", "application/octet-stream", song.read_bytes(), FOLDER)  # a track by content
+    f = folder(client)
+    r = client.post(f"/api/folders/{f['id']}/drive/inspect", json={"url": FOLDER_URL}, headers=ORIGIN)
+    rows = {i["id"]: i for i in r.json()["items"]}
+    assert rows["aud-AAAAAAAAAA"]["supported"] and rows["aud-AAAAAAAAAA"]["to_music"]
+    assert rows["img-AAAAAAAAAA"]["supported"] and not rows["img-AAAAAAAAAA"]["to_music"]
+    r = client.post(f"/api/folders/{f['id']}/drive/import", headers=ORIGIN, json={
+        "url": FOLDER_URL, "file_ids": ["img-AAAAAAAAAA", "vid-AAAAAAAAAA", "bin-AAAAAAAAAA"]})  # at most 3 per batch here
+    assert r.status_code == 202, r.text
+    jobs = wait_jobs(client, [j["id"] for j in r.json()["jobs"]])
+    assert all(j["status"] == "done" for j in jobs), [j["error"] for j in jobs]
+    music = client.get("/api/music").json()
+    assert {j["name"]: j["folder_id"] for j in jobs} == {"anh.png": f["id"], "clip.mp4": f["id"],
+                                                         "khong-duoi": music["folder_id"]}
+    here = client.get(f"/api/folders/{f['id']}/items").json()["items"]
+    assert [i["media"] for i in here] == ["image"]  # the video gave its sound to music, nothing else stays here
+    assert len(music["items"]) == 2  # the track and the video's sound
+
+
+def test_audio_link_opened_in_ordinary_folder_goes_to_music(client, drive, tmp_path):
+    song = tmp_path / "s.m4a"
+    subprocess.run(["/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=300:duration=2",
+                    "-c:a", "aac", str(song)], check=True, timeout=15)
+    drive.add("aud-AAAAAAAAAA", "bài hát.m4a", "audio/mp4", song.read_bytes())
     other = folder(client)
     r = client.post(f"/api/folders/{other['id']}/drive/import", json={"url": file_url("aud-AAAAAAAAAA")}, headers=ORIGIN)
-    assert (r.status_code, r.json()["error"]) == (415, "unsupported_media")
+    assert r.status_code == 202, r.text
+    job, = wait_jobs(client, [r.json()["jobs"][0]["id"]])
+    assert (job["status"], job["folder_id"]) == ("done", client.get("/api/music").json()["folder_id"])
 
 
 @pytest.mark.parametrize("setup, status, code", [

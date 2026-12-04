@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { choiceState, cleanLink, initialChoice, mediaLabel, submitLabel } from './drive.js';
+import { choiceState, cleanLink, initialChoice, mediaLabel, submitLabel, rowNote } from './drive.js';
 
 const listing = {
   kind: 'folder', max_files: 2, items: [
@@ -38,4 +38,18 @@ test('labels and pasted links', () => {
   assert.equal(mediaLabel({ media: 'weird' }), 'Tệp khác');
   assert.equal(cleanLink('  Link: https://drive.google.com/drive/folders/abc?usp=sharing  '), 'https://drive.google.com/drive/folders/abc?usp=sharing');
   assert.equal(cleanLink(' abc '), 'abc');
+});
+
+test('a mixed folder opened in an ordinary folder keeps its tracks: they are chosen and go to the music folder', () => {
+  const listing = { kind: 'folder', max_files: 200, items: [
+    { id: 'i', media: 'image', size: 10, supported: true, reason: null, to_music: false },
+    { id: 'v', media: 'video', size: 20, supported: true, reason: null, to_music: false },
+    { id: 'a', media: 'audio', size: 30, supported: true, reason: null, to_music: true },
+    { id: 'd', media: 'native', size: null, supported: false, reason: 'Tệp Google Docs không tải được.', to_music: false },
+  ] };
+  const state = choiceState(listing, initialChoice(listing));
+  assert.deepEqual([state.count, state.videos, state.ids], [3, 1, ['i', 'v', 'a']]);
+  assert.equal(rowNote(listing.items[2]), 'vào thư mục nhạc');
+  assert.equal(rowNote(listing.items[0]), '');
+  assert.equal(rowNote(listing.items[3]), 'Tệp Google Docs không tải được.');
 });
