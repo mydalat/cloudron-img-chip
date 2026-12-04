@@ -75,6 +75,7 @@ class Settings:
     ytdlp_enabled: bool = True
     gdrive_api_key: str = field(default="", repr=False)
     gdrive_max_files: int = 200
+    gdrive_sa_json_b64: str = field(default="", repr=False)  # a service account for Shared Drives (main parses it)
     min_free_disk_gb: float = 3.0
     base_mb: int = 512
     slot_mb: int = 768
@@ -116,6 +117,7 @@ class Settings:
             ytdlp_enabled=os.getenv("YTDLP_ENABLED", "1").lower().strip() not in {"0","false","no","off"},
             gdrive_api_key=os.environ.get("GDRIVE_API_KEY", "").strip(),
             gdrive_max_files=_int("GDRIVE_MAX_FILES", 200),
+            gdrive_sa_json_b64=os.environ.get("GDRIVE_SA_JSON_B64", "").strip(),
             min_free_disk_gb=_float("MIN_FREE_DISK_GB", 3.0),
             base_mb=_int("BASE_MB", 512),
             slot_mb=_int("SLOT_MB", 768),

@@ -7,8 +7,8 @@ set -euo pipefail
 # Upper-case names (the convention for environment variables) count when the keyword is anywhere in them: S3_SECRET_KEY,
 # PGPASSWORD, APIKEY, NPM_CONFIG__AUTHTOKEN. Lower-case names count when the keyword starts them or follows "_"
 # (github_token, s3_secret_key), so ordinary words such as "monkey=" or "turkey=" do not. Matching is case-sensitive.
-NAME_UPPER='[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*='
-NAME_LOWER='([a-z0-9_]*_)?(key|secret|token|password)[a-z0-9_]*='
+NAME_UPPER='[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|SA_JSON)[A-Z0-9_]*='
+NAME_LOWER='([a-z0-9_]*_)?(key|secret|token|password|credential|sa_json)[a-z0-9_]*='
 NAME="(${NAME_UPPER}|${NAME_LOWER})"
 # A name starts the line or follows a space, ';', a quote, a backtick, '=', '&', '(', '{' or '|' (as in && or "NAME=…"
 # or (NAME=…)); after '-' it is an option such as --keyring= or apt-key=, not a name.
@@ -28,14 +28,15 @@ if [[ "${1:-}" == --self-test ]]; then
       'ENV PGPASSWORD=x' 'ENV APIKEY=x' 'ARG NPMTOKEN=x' 'ENV GITHUBTOKEN=x' 'ENV MYSQLPASSWORD=x' 'ENV ACCESSKEY=x' \
       'ENV NPM_CONFIG__AUTHTOKEN=x' 'ENV OPENAI_APIKEY=x' 'RUN |1 DBPASSWORD=x /bin/sh -c true' \
       'RUN |1 V=1 /bin/sh -c echo `S3_SECRET_KEY=x`' 'RUN |1 V=1 /bin/sh -c {GH_TOKEN=x;}' \
-      'ENV GDRIVE_API_KEY=x' 'ARG GDRIVE_API_KEY=x' 'RUN |1 GDRIVE_API_KEY=x /bin/sh -c true'; do
+      'ENV GDRIVE_API_KEY=x' 'ARG GDRIVE_API_KEY=x' 'RUN |1 GDRIVE_API_KEY=x /bin/sh -c true' \
+      'ENV GDRIVE_SA_JSON_B64=x' 'ARG GDRIVE_SA_JSON_B64=x' 'RUN |1 GDRIVE_SA_JSON_B64=x /bin/sh -c true' 'ENV GOOGLE_CREDENTIALS=x'; do
     [[ -n "$(printf '%s\n' "${line}" | history_hits)" ]] || { echo "self-test: history pattern missed: ${line}"; fail=1; }
   done
   for line in 'ENV HF_HOME=/app/code/models' 'ENV HF_HUB_OFFLINE=1' 'RUN |1 YQVERSION=4.53.6 /bin/bash -c curl' 'RUN |1 V=1 /bin/sh -c gpg --keyring=/usr/share/k.gpg x' \
       'RUN |1 V=1 /bin/sh -c apt-key=1 x' 'ENV monkey=1' 'RUN |1 V=1 /bin/sh -c turkey=2 x' 'RUN |1 V=1 /bin/sh -c monkey=1 x'; do
     [[ -z "$(printf '%s\n' "${line}" | history_hits)" ]] || { echo "self-test: history pattern false positive: ${line}"; fail=1; }
   done
-  for name in S3_SECRET_KEY GDRIVE_API_KEY PGPASSWORD APIKEY api_token; do
+  for name in S3_SECRET_KEY GDRIVE_API_KEY GDRIVE_SA_JSON_B64 PGPASSWORD APIKEY api_token; do
     [[ -n "$(printf '%s=x\n' "${name}" | config_hits)" ]] || { echo "self-test: config pattern missed ${name}"; fail=1; }
   done
   [[ -z "$(printf 'HF_HUB_DISABLE_TELEMETRY=1\nPATH=/usr/bin\nmonkey=1\n' | config_hits)" ]] || { echo "self-test: config pattern false positive"; fail=1; }

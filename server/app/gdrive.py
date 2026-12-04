@@ -1,6 +1,8 @@
-"""Public Google Drive links: parse them, read metadata and download through the official Drive API v3.
+"""Google Drive through the official Drive API v3: public links (API key) and Shared Drives (service account).
 
 Only www.googleapis.com is called with the API key, which travels in the X-Goog-Api-Key header and never in a URL. A
+service account signs a JWT (RS256, scope drive.readonly) for oauth2.googleapis.com and gets an access token that lives
+in memory only; it travels as a Bearer header to Google hosts. A
 download may be redirected to a Google content host; every hop is checked (HTTPS, port 443, allowed host) and every
 connection is made to a vetted public address (music_links._public_peer), so a redirect cannot reach the internal
 network. Nothing here logs a URL with its query string, a header or a response body.
@@ -8,6 +10,7 @@ network. Nothing here logs a URL with its query string, a header or a response b
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import logging
@@ -21,6 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from .music_links import _public_peer
 
@@ -72,6 +78,19 @@ KEY_REFUSED = DriveError(502, "gdrive_unavailable", "Google Drive từ chối ke
 NATIVE = DriveError(415, "gdrive_native_doc", "Tệp Google Docs, Sheets hay Slides không tải được. Hãy tải bản ảnh hoặc video lên Drive.")
 TOO_LARGE = DriveError(413, "too_large", "Tệp vượt dung lượng cho phép.")
 TIMEOUT = DriveError(504, "gdrive_timeout", "Tải từ Google Drive quá lâu, thử lại sau.")
+FORBIDDEN = DriveError(403, "gdrive_forbidden", "Tệp không còn được chia sẻ cho app.")
+SA_REFUSED = DriveError(502, "gdrive_unavailable",
+                        "Google từ chối service account của app. Quản trị viên cần kiểm tra GDRIVE_SA_JSON_B64.")
+NO_THUMB = DriveError(404, "gdrive_no_thumbnail", "Tệp không có ảnh thu nhỏ.")
+
+TOKEN_HOST = "oauth2.googleapis.com"
+TOKEN_URL = f"https://{TOKEN_HOST}/token"
+SCOPE = "https://www.googleapis.com/auth/drive.readonly"  # read only: the app never writes to or deletes from Drive
+TOKEN_EARLY_S = 300  # a token is renewed this long before it expires
+SHARED_FIELDS = "id,name,mimeType,size,modifiedTime,hasThumbnail"
+SHARED_PAGE = 100
+THUMB_MAX = 512 * 1024
+THUMB_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 
 @dataclass(frozen=True)
@@ -174,7 +193,7 @@ class Response(Protocol):
 
 
 # transport(url, headers, watch=...): watch(abort) registers how to cut the request from another thread.
-Transport = Callable[..., Response]
+Transport = Callable[..., Response]  # (url, headers, watch=None, body=None): body given means POST
 
 
 class _Deadline:
@@ -269,7 +288,8 @@ class _VettedHTTPS(http.client.HTTPSConnection):
         raise last
 
 
-def https_transport(url: str, headers: dict[str, str], watch: Callable[[Callable[[], None]], None] | None = None) -> Response:
+def https_transport(url: str, headers: dict[str, str], watch: Callable[[Callable[[], None]], None] | None = None,
+                    body: bytes | None = None) -> Response:
     """Each socket operation is bounded by SOCKET_TIMEOUT_S; watch() lets the caller's deadline cut the rest."""
     parts = urlsplit(url)
     conn = _VettedHTTPS(parts.hostname or "", 443, timeout=SOCKET_TIMEOUT_S, context=ssl.create_default_context())
@@ -284,7 +304,8 @@ def https_transport(url: str, headers: dict[str, str], watch: Callable[[Callable
     if watch:
         watch(abort)
     target = parts.path + (f"?{parts.query}" if parts.query else "")
-    conn.request("GET", target, headers={**headers, "Accept-Encoding": "identity", "User-Agent": "img.chip"})
+    conn.request("GET" if body is None else "POST", target, body=body,
+                 headers={**headers, "Accept-Encoding": "identity", "User-Agent": "img.chip"})
     if conn.sock is not None:
         # With Connection: close, getresponse() hands the socket to the response and clears conn.sock; the abort must
         # still reach the socket the body is read from.
@@ -310,23 +331,139 @@ def _allowed(url: str) -> bool:
         return False
 
 
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+class ServiceAccount:
+    """A service account's signing key and the access token it earns. The token lives in memory only and is renewed
+    TOKEN_EARLY_S before it expires; neither the key nor the token is ever logged or returned."""
+
+    def __init__(self, email: str, private_key: rsa.RSAPrivateKey) -> None:
+        self.email, self._private = email, private_key
+        self._token, self._expires = "", 0.0
+        self._lock = threading.Lock()
+
+    def __repr__(self) -> str:
+        return "ServiceAccount(***)"
+
+    @classmethod
+    def from_b64(cls, value: str) -> ServiceAccount | None:
+        """The service account JSON, base64 encoded (GDRIVE_SA_JSON_B64); None when empty or unusable."""
+        if not value.strip():
+            return None
+        try:
+            info = json.loads(base64.b64decode(value.strip()))
+            key = serialization.load_pem_private_key(str(info["private_key"]).encode(), password=None)
+            email = str(info["client_email"])
+            if not isinstance(key, rsa.RSAPrivateKey) or "@" not in email:
+                raise ValueError
+        except Exception:  # noqa: BLE001 — the parser's message may quote the key: never echo it
+            log.warning("GDRIVE_SA_JSON_B64 is not a usable service account JSON in base64; Shared Drive stays off")
+            return None
+        return cls(email, key)
+
+    def assertion(self, now: float) -> str:
+        head = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+        claims = _b64url(json.dumps({"iss": self.email, "scope": SCOPE, "aud": TOKEN_URL,
+                                     "iat": int(now), "exp": int(now) + 3600}).encode())
+        signature = self._private.sign(f"{head}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+        return f"{head}.{claims}.{_b64url(signature)}"
+
+    def current(self) -> str:
+        return self._token
+
+    def invalidate(self, token: str) -> None:
+        with self._lock:
+            if self._token == token:
+                self._token, self._expires = "", 0.0
+
+    def token(self, transport: Transport, guard: _Deadline) -> str:
+        with self._lock:
+            if self._token and time.time() < self._expires - TOKEN_EARLY_S:
+                return self._token
+            now = time.time()
+            body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                              "assertion": self.assertion(now)}).encode()
+            if guard.fired:
+                raise TIMEOUT.fresh()
+            try:
+                response = transport(TOKEN_URL, {"Content-Type": "application/x-www-form-urlencoded"},
+                                     watch=guard.watch, body=body)
+            except (OSError, http.client.HTTPException) as exc:
+                if guard.fired:
+                    raise TIMEOUT.fresh() from None
+                log.warning("gdrive token request failed: %s", type(exc).__name__)
+                raise UNAVAILABLE.fresh() from None
+            try:
+                data = json.loads(response.read(64 * 1024) or b"{}")
+            except (ValueError, OSError, http.client.HTTPException):
+                if guard.fired:
+                    raise TIMEOUT.fresh() from None
+                data = {}
+            finally:
+                response.close()
+            token = data.get("access_token") if isinstance(data, dict) else None
+            if response.status != 200 or not isinstance(token, str) or not token:
+                reason = data.get("error") if isinstance(data, dict) else None
+                log.warning("gdrive service account token refused: HTTP %d %s", response.status,
+                            reason[:40] if isinstance(reason, str) and reason.isascii() else "")
+                if response.status == 429:
+                    raise QUOTA.fresh()
+                raise (SA_REFUSED if response.status in (400, 401, 403) else UNAVAILABLE).fresh()
+            try:
+                lifetime = max(0.0, float(data.get("expires_in") or 3600))
+            except (TypeError, ValueError):
+                lifetime = 3600.0
+            self._token, self._expires = token, now + lifetime
+            return token
+
+
+def _query_text(text: str) -> str:
+    """A string literal for a Drive search query (q): backslashes and quotes escaped."""
+    return text.replace("\\", "\\\\").replace("'", "\\'")
+
+
 class Drive:
-    def __init__(self, api_key: str, transport: Transport | None = None) -> None:
-        self._key = api_key
+    def __init__(self, auth: str | ServiceAccount, transport: Transport | None = None) -> None:
+        self._sa = auth if isinstance(auth, ServiceAccount) else None
+        self._key = "" if self._sa else str(auth)
         self._transport = transport or https_transport
 
-    def redact(self, text: str) -> str:
-        return text.replace(self._key, "***") if self._key else text
+    @property
+    def shared(self) -> bool:
+        return self._sa is not None
 
-    def _open(self, path: str, params: dict[str, str], keys: dict[str, str | None], guard: _Deadline) -> Response:
-        """GET an API path; follows redirects to Google content hosts only. Returns a 200 response or raises."""
-        url = f"https://{API_HOST}{path}?{urlencode({**params, 'supportsAllDrives': 'true'})}"
+    def redact(self, text: str) -> str:
+        for secret in (self._key, self._sa.current() if self._sa else ""):
+            if secret:
+                text = text.replace(secret, "***")
+        return text
+
+    def _auth(self, host: str, guard: _Deadline) -> dict[str, str]:
+        """The credential for one hop: the API key to the API host only; a service account's token to Google hosts
+        (a private file's content or thumbnail on a content host needs it too)."""
+        if self._sa is not None:
+            if host == API_HOST or host.endswith(CONTENT_SUFFIX):
+                return {"Authorization": "Bearer " + self._sa.token(self._transport, guard)}
+            return {}
+        return {"X-Goog-Api-Key": self._key} if host == API_HOST else {}
+
+    def _open(self, path: str, params: dict[str, str], keys: dict[str, str | None], guard: _Deadline,
+              url: str | None = None) -> Response:
+        """GET an API path (or a Google URL); follows redirects to Google content hosts only. Returns a 200 response or
+        raises. A service account's rejected token is renewed once."""
+        if url is None:
+            extra = {"supportsAllDrives": "true"} if path.startswith(API) else {}
+            url = f"https://{API_HOST}{path}?{urlencode({**params, **extra})}"
         resource_keys = ",".join(f"{i}/{k}" for i, k in keys.items() if k)
-        for _ in range(MAX_REDIRECTS + 1):
+        renewed = False
+        hops = 0
+        while hops <= MAX_REDIRECTS:
             if not _allowed(url):
                 log.warning("gdrive redirect refused: %s", safe_url(url))
                 raise UNAVAILABLE.fresh()
-            headers = {"X-Goog-Api-Key": self._key} if urlsplit(url).hostname == API_HOST else {}
+            headers = self._auth(urlsplit(url).hostname or "", guard)
             if resource_keys:
                 headers["X-Goog-Drive-Resource-Keys"] = resource_keys
             if guard.fired:
@@ -342,9 +479,15 @@ class Drive:
                 location = response.getheader("Location") or ""
                 response.close()
                 url = location if location.startswith("https://") else ""
+                hops += 1
                 continue
             if response.status == 200:
                 return response
+            if response.status == 401 and self._sa is not None and not renewed:
+                response.close()
+                self._sa.invalidate(headers.get("Authorization", "")[7:])
+                renewed = True
+                continue
             raise self._error(response, url)
         log.warning("gdrive: too many redirects")
         raise UNAVAILABLE.fresh()
@@ -364,6 +507,8 @@ class Drive:
         log.warning("gdrive %s: HTTP %d %s", safe_url(url), response.status, self.redact(",".join(sorted(r for r in reasons if r))))
         if response.status == 429 or reasons & _QUOTA_REASONS:
             return QUOTA.fresh()
+        if self._sa is not None:  # not shared with the service account (any more), or gone
+            return FORBIDDEN.fresh() if response.status in (401, 403, 404) else UNAVAILABLE.fresh()
         if reasons & _KEY_REASONS or (response.status == 400 and "badRequest" not in reasons):
             return KEY_REFUSED.fresh()
         if response.status in (401, 403, 404):
@@ -382,9 +527,77 @@ class Drive:
             raise UNAVAILABLE.fresh()
         return data
 
-    def metadata(self, file_id: str, resource_key: str | None = None, *, deadline: float | None = None) -> dict:
+    def metadata(self, file_id: str, resource_key: str | None = None, *, deadline: float | None = None,
+                 fields: str = FIELDS) -> dict:
         with _Deadline(deadline) as guard:
-            return self._json(f"{API}/{quote(file_id)}", {"fields": FIELDS}, {file_id: resource_key}, guard)
+            return self._json(f"{API}/{quote(file_id)}", {"fields": fields}, {file_id: resource_key}, guard)
+
+    def drives(self, *, deadline: float | None = None) -> list[dict[str, str]]:
+        """The Shared Drives the service account is a member of."""
+        out: list[dict[str, str]] = []
+        token = ""
+        with _Deadline(deadline) as guard:
+            for _ in range(20):
+                params = {"pageSize": "100", "fields": "nextPageToken,drives(id,name)"}
+                if token:
+                    params["pageToken"] = token
+                page = self._json("/drive/v3/drives", params, {}, guard)
+                for d in page.get("drives") or []:
+                    if isinstance(d, dict) and _ID.fullmatch(str(d.get("id") or "")):
+                        out.append({"id": str(d["id"]), "name": str(d.get("name") or "")})
+                token = page.get("nextPageToken") or ""
+                if not token:
+                    break
+        return out
+
+    def level(self, drive_id: str, folder_id: str, query: str = "", page_token: str = "", *,
+              deadline: float | None = None) -> tuple[list[dict], str]:
+        """One page of a Shared Drive folder, or of a name search across the whole drive: folders first, then by name.
+        (entries, next page token)."""
+        where = f"name contains '{_query_text(query)}'" if query else f"'{folder_id}' in parents"
+        params = {"corpora": "drive", "driveId": drive_id, "includeItemsFromAllDrives": "true",
+                  "q": f"{where} and trashed=false", "orderBy": "folder,name", "pageSize": str(SHARED_PAGE),
+                  "fields": f"nextPageToken,files({SHARED_FIELDS})"}
+        if page_token:
+            params["pageToken"] = page_token
+        with _Deadline(deadline) as guard:
+            page = self._json(API, params, {}, guard)
+        files = page.get("files")
+        entries = [f for f in (files if isinstance(files, list) else []) if isinstance(f, dict)]
+        token = page.get("nextPageToken")
+        return entries, token if isinstance(token, str) else ""
+
+    def breadcrumb(self, drive_id: str, folder_id: str, *, deadline: float | None = None) -> list[dict[str, str]]:
+        """The folders from the drive's root down to folder_id (the root itself excluded); refuses another drive's."""
+        chain: list[dict[str, str]] = []
+        current = folder_id
+        with _Deadline(deadline) as guard:
+            while current != drive_id and len(chain) < 30:
+                meta = self._json(f"{API}/{quote(current)}", {"fields": "id,name,mimeType,parents,driveId"}, {}, guard)
+                if meta.get("driveId") != drive_id or meta.get("mimeType") != FOLDER_MIME:
+                    raise FORBIDDEN.fresh()
+                chain.append({"id": current, "name": str(meta.get("name") or "")})
+                parents = meta.get("parents")
+                current = str(parents[0]) if isinstance(parents, list) and parents else drive_id
+        return chain[::-1]
+
+    def thumbnail(self, file_id: str, *, deadline: float | None = None) -> tuple[bytes, str]:
+        """Drive's small preview of a file: (bytes, content type). Its link needs the token, so the app proxies it."""
+        with _Deadline(deadline) as guard:
+            link = self._json(f"{API}/{quote(file_id)}", {"fields": "thumbnailLink"}, {}, guard).get("thumbnailLink")
+            if not isinstance(link, str) or not _allowed(link):
+                raise NO_THUMB.fresh()
+            response = self._open("", {}, {}, guard, url=link)
+            try:
+                kind = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
+                data = response.read(THUMB_MAX + 1)
+            except (OSError, http.client.HTTPException):
+                raise (TIMEOUT if guard.fired else UNAVAILABLE).fresh() from None
+            finally:
+                response.close()
+        if kind not in THUMB_TYPES or not data or len(data) > THUMB_MAX:
+            raise NO_THUMB.fresh()
+        return data, kind
 
     def children(self, folder_id: str, resource_key: str | None = None, limit: int = LIST_MAX, *,
                  deadline: float | None = None) -> tuple[list[dict], bool]:

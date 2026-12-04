@@ -91,7 +91,7 @@ check "status reports gdrive_enabled=false without a key" test "$(status_field g
 check "UI / answers 200" test "$(http_code "http://127.0.0.1:${PORT}/")" = 200
 check "sqlite file exists" docker exec "${NAME}" test -f /app/data/db/app.db
 check "env.sh created" docker exec "${NAME}" test -f /app/data/env.sh
-check "env.sh holds no key names" docker exec "${NAME}" sh -c '! grep -E "^(S3_(ACCESS|SECRET)_KEY|GDRIVE_API_KEY)" /app/data/env.sh'
+check "env.sh holds no key names" docker exec "${NAME}" sh -c '! grep -E "^(S3_(ACCESS|SECRET)_KEY|GDRIVE_API_KEY|GDRIVE_SA_JSON_B64)" /app/data/env.sh'
 check "/tmp/aiimages writable by the app user" docker exec -u cloudron "${NAME}" sh -c 'echo x > /tmp/aiimages/probe && rm /tmp/aiimages/probe'
 docker exec -u cloudron "${NAME}" sh -c 'df -h /tmp | tail -1'
 check "MI-GAN loads offline as the app user" docker exec -u cloudron "${NAME}" /app/code/venv/bin/python -c "from remove_ai_watermarks.region_eraser import _MIGAN_REPO, _MIGAN_FILE; from huggingface_hub import hf_hub_download; import onnxruntime; onnxruntime.InferenceSession(hf_hub_download(_MIGAN_REPO, _MIGAN_FILE), providers=['CPUExecutionProvider'])"

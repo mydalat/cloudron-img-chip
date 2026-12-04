@@ -21,9 +21,9 @@ import unicodedata
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -53,6 +53,12 @@ DELETE_CHUNK = 50  # images per chunk; a chunk's rows are removed in one transac
 DELETE_BUDGET_S = 45.0  # a bulk delete answers within this, before the proxy cuts the request
 PING_SECONDS = 15
 GDRIVE_TIMEOUT_S = 1800.0  # one Drive file must arrive within this
+SHARED_READERS = 8  # Shared Drive files whose metadata one import reads at once
+SEEN_MAX = 20_000  # Shared Drive ids remembered from listings (thumbnails are served for those only)
+THUMB_TIMEOUT_S = 20.0
+THUMB_TTL_S = 600.0
+THUMB_CACHE_BYTES = 16 * 1024 * 1024
+PAGE_TOKEN = re.compile(r"[!-~]{1,1024}")  # Drive's opaque page token: printable ASCII, no spaces
 
 try:  # HEIC/HEIF decoding for uploads from phones
     from pillow_heif import register_heif_opener
@@ -135,7 +141,8 @@ class DriveIn(BaseModel):
 
 
 class DriveImportIn(BaseModel):
-    url: str = Field(max_length=2048)
+    source: Literal["link", "shared"] = "link"  # shared: files the service account sees in a Shared Drive
+    url: str = Field(default="", max_length=2048)
     file_ids: list[str] | None = Field(default=None, max_length=gdrive.LIST_MAX)
     music_item_id: str | None = Field(default=None, max_length=64)
     music_job_id: str | None = Field(default=None, max_length=64)
@@ -181,6 +188,8 @@ def create_app(
         broker = Broker()
         storage = Storage(s) if s.s3_configured else None
         state["drive"] = gdrive.Drive(s.gdrive_api_key, gdrive_transport) if s.gdrive_enabled else None
+        account = gdrive.ServiceAccount.from_b64(s.gdrive_sa_json_b64)
+        state["drive_sa"] = gdrive.Drive(account, gdrive_transport) if account else None
         state.update(settings=s, resources=res, db=db, broker=broker, storage=storage, last_status=None)
         queue = JobQueue(
             db, broker, s.tmp_dir, res.slots,
@@ -245,6 +254,7 @@ def create_app(
             "version": VERSION, "s3_configured": s.s3_configured, "slots": res.slots, "mem_mb": res.mem_mb,
             "music_folder_id": (music_folder(False) or {}).get("id"), "music_folder_name": s.music_folder_name,
             "ytdlp_enabled": s.ytdlp_enabled, "gdrive_enabled": s.gdrive_enabled, "gdrive_max_files": s.gdrive_max_files,
+            "gdrive_sa_enabled": state.get("drive_sa") is not None,
             "max_video_mb": s.max_video_mb, "max_audio_mb": s.max_audio_mb,
             "cpus": res.cpus, "free_disk_gb": round(disk_free_gb(s.tmp_dir), 1), "max_upload_mb": s.max_upload_mb,
             "running": counts.get("processing", 0) + counts.get("uploading", 0), "queued": counts.get("queued", 0),
@@ -494,6 +504,125 @@ def create_app(
             raise ApiError(503, "gdrive_disabled", "Chưa cấu hình Google Drive.")
         return state["drive"]
 
+    def shared_client() -> gdrive.Drive:
+        if state.get("drive_sa") is None:
+            raise ApiError(503, "gdrive_sa_disabled", "Chưa cấu hình Shared Drive.")
+        return state["drive_sa"]
+
+    async def drive_call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await run_in_threadpool(lambda: fn(*args, **kwargs))
+        except gdrive.DriveError as exc:
+            raise ApiError(exc.status, exc.code, exc.message) from None
+
+    def drive_ids(*values: str) -> None:
+        if not all(gdrive._ID.fullmatch(v) for v in values):
+            raise ApiError(422, "invalid", "Mã Google Drive không hợp lệ.")
+
+    def in_music_folder(folder_id: str) -> bool:
+        folder = folder_or_404(folder_id)
+        music = music_folder(False)
+        return music is not None and music["id"] == folder["id"]
+
+    # Shared Drives through the service account: browse one level (or search a drive), see thumbnails, then import.
+    seen: collections.OrderedDict[str, None] = collections.OrderedDict()  # ids listed here; only those get thumbnails
+    thumbs: collections.OrderedDict[str, tuple[float, bytes, str]] = collections.OrderedDict()
+
+    def remember(file_id: str) -> None:
+        seen[file_id] = None
+        seen.move_to_end(file_id)
+        while len(seen) > SEEN_MAX:
+            seen.popitem(last=False)
+
+    @app.get("/api/drive/drives")
+    async def shared_drives() -> dict[str, Any]:
+        drive = shared_client()
+        drives = await drive_call(drive.drives, deadline=time.monotonic() + gdrive.LIST_TIMEOUT_S)
+        return {"drives": sorted(drives, key=lambda d: d["name"].casefold()), "max_files": state["settings"].gdrive_max_files}
+
+    @app.get("/api/drive/list")
+    async def shared_list(drive: str, folder: str = "", q: str = Query("", max_length=100),
+                          page: str = Query("", max_length=1024), into: str = "") -> dict[str, Any]:
+        """One page of a Shared Drive folder (folder empty: the drive's root) or of a name search (q) across the drive.
+        into: the app folder the files would land in (images are refused in the music folder)."""
+        client = shared_client()
+        folder = folder or drive
+        drive_ids(drive, folder)
+        if page and not PAGE_TOKEN.fullmatch(page):
+            raise ApiError(422, "invalid", "Trang không hợp lệ.")
+        in_music = in_music_folder(into) if into else False
+        query = " ".join(q.split())
+        deadline = time.monotonic() + gdrive.LIST_TIMEOUT_S
+        entries, token = await drive_call(client.level, drive, folder, query, page, deadline=deadline)
+        crumbs = [] if query or page else await drive_call(client.breadcrumb, drive, folder, deadline=deadline)
+        items = []
+        for entry in entries:
+            row = gdrive.classify(entry, music_folder=in_music, limits=drive_limits())
+            if not row["id"]:
+                continue
+            if row["media"] == "folder":  # a folder here is a place to open, not a file to import
+                row.update(reason=None, code=None)
+            remember(row["id"])
+            items.append({**drive_view(row), "modified": entry.get("modifiedTime") if isinstance(entry.get("modifiedTime"), str) else None,
+                          "thumb": bool(entry.get("hasThumbnail")) and row["media"] in ("image", "video")})
+        return {"items": items, "next": token, "breadcrumb": crumbs}
+
+    @app.get("/api/drive/thumb/{file_id}")
+    async def shared_thumb(file_id: str) -> Response:
+        client = shared_client()
+        if file_id not in seen:
+            raise NOT_FOUND
+        hit = thumbs.get(file_id)
+        if hit and hit[0] > time.monotonic():
+            data, kind = hit[1], hit[2]
+        else:
+            data, kind = await drive_call(client.thumbnail, file_id, deadline=time.monotonic() + THUMB_TIMEOUT_S)
+            thumbs[file_id] = (time.monotonic() + THUMB_TTL_S, data, kind)
+            thumbs.move_to_end(file_id)
+            while sum(len(v[1]) for v in thumbs.values()) > THUMB_CACHE_BYTES:
+                thumbs.popitem(last=False)
+        return Response(data, media_type=kind, headers={"Cache-Control": f"private, max-age={int(THUMB_TTL_S)}",
+                                                         "X-Content-Type-Options": "nosniff"})
+
+    async def shared_rows(folder_id: str, file_ids: list[str]) -> tuple[list[dict], list[dict]]:
+        """Each chosen Shared Drive file read again by the service account: the browser's list is only a choice."""
+        client = shared_client()
+        s: Settings = state["settings"]
+        in_music = in_music_folder(folder_id)
+        ids = list(dict.fromkeys(file_ids))
+        if not ids:
+            raise ApiError(422, "gdrive_nothing", "Chưa chọn tệp nào.")
+        if len(ids) > s.gdrive_max_files:
+            raise ApiError(422, "gdrive_too_many", f"Mỗi lần nhập tối đa {s.gdrive_max_files} tệp, hãy chọn bớt.")
+        drive_ids(*ids)
+        deadline = time.monotonic() + gdrive.LIST_TIMEOUT_S
+
+        def one(file_id: str) -> dict | None:
+            try:
+                return client.metadata(file_id, deadline=deadline, fields="id,name,mimeType,size")
+            except gdrive.DriveError as exc:
+                if exc.code == gdrive.FORBIDDEN.code:
+                    return None
+                raise
+
+        def read_all() -> list[dict | None]:
+            with ThreadPoolExecutor(SHARED_READERS) as pool:
+                return list(pool.map(one, ids))
+
+        metas = await drive_call(read_all)
+        rows, skipped = [], []
+        for file_id, meta in zip(ids, metas):
+            if meta is None:
+                skipped.append({"id": file_id, "name": "", "reason": gdrive.FORBIDDEN.message})
+                continue
+            row = gdrive.classify({**meta, "id": file_id}, music_folder=in_music, limits=drive_limits())
+            if row["media"] == "folder":
+                row["reason"] = "Thư mục: mở thư mục rồi chọn tệp bên trong."
+            rows.append(row)
+        if skipped and not any(r["supported"] for r in rows):
+            raise ApiError(403, "gdrive_forbidden", gdrive.FORBIDDEN.message)
+        return rows, skipped
+
     def drive_limits() -> dict[str, int]:
         s = state["settings"]
         sizes = {"image": s.max_upload_mb, "video": s.max_video_mb, "audio": s.max_audio_mb}
@@ -534,20 +663,29 @@ def create_app(
     async def drive_import(folder_id: str, body: DriveImportIn) -> dict[str, Any]:
         storage()
         s: Settings = state["settings"]
-        link, meta, rows, _ = await drive_listing(folder_id, body.url)
-        if meta.get("mimeType") != gdrive.FOLDER_MIME:
-            row = rows[0] if rows else None
-            if row is None:
-                raise ApiError(404, "gdrive_not_public", gdrive.NOT_PUBLIC.message)
-            if not row["supported"]:
-                status = {"gdrive_native_doc": 415, "too_large": 413}.get(row["code"], 415)
-                raise ApiError(status, row["code"], row["reason"])
         skipped: list[dict[str, Any]] = []
-        if body.file_ids is not None:
-            wanted = list(dict.fromkeys(body.file_ids))
-            by_id = {r["id"]: r for r in rows}
-            skipped += [{"id": i, "name": "", "reason": "Không còn trong thư mục Drive."} for i in wanted if i not in by_id]
-            rows = [by_id[i] for i in wanted if i in by_id]
+        if body.source == "shared":
+            rows, skipped = await shared_rows(folder_id, body.file_ids or [])
+            single = rows[0] if len(rows) == 1 and not skipped else None
+            auth, view_url = "sa", lambda r: f"https://drive.google.com/file/d/{r['id']}/view"
+        else:
+            if not body.url.strip():
+                raise ApiError(422, "invalid", "Thiếu link Google Drive.")
+            link, meta, rows, _ = await drive_listing(folder_id, body.url)
+            single = None
+            if meta.get("mimeType") != gdrive.FOLDER_MIME:
+                single = rows[0] if rows else None
+                if single is None:
+                    raise ApiError(404, "gdrive_not_public", gdrive.NOT_PUBLIC.message)
+            if body.file_ids is not None:
+                wanted = list(dict.fromkeys(body.file_ids))
+                by_id = {r["id"]: r for r in rows}
+                skipped += [{"id": i, "name": "", "reason": "Không còn trong thư mục Drive."} for i in wanted if i not in by_id]
+                rows = [by_id[i] for i in wanted if i in by_id]
+            auth, view_url = "key", lambda r: link.canonical
+        if single is not None and not single["supported"]:
+            status = {"gdrive_native_doc": 415, "too_large": 413}.get(single["code"], 415)
+            raise ApiError(status, single["code"] or "unsupported_media", single["reason"])
         chosen = [r for r in rows if r["supported"]]
         skipped += [{"id": r["id"], "name": r["name"], "reason": r["reason"]} for r in rows if not r["supported"]]
         if not chosen:
@@ -565,9 +703,11 @@ def create_app(
             # Queued in the open folder: the content read after the download decides where it lands (a track moves to
             # the music folder then); to_music is only the preview's guess from the MIME type or the file name.
             job = inputs.job_record(folder_id, clean_name(row["name"]) or "drive", row["size"])
-            job.update(kind="gdrive", params={"gdrive_id": row["id"], "resource_key": row["resource_key"],
-                                               "gdrive_url": link.canonical, "music": music,
-                                               "reserve": int(2.5 * row["size"])})
+            params = {"gdrive_id": row["id"], "resource_key": row["resource_key"], "gdrive_url": view_url(row),
+                      "music": music, "reserve": int(2.5 * row["size"])}
+            if auth == "sa":
+                params["auth"] = "sa"
+            job.update(kind="gdrive", params=params)
             jobs.append(job)
         db, q = state["db"], state["queue"]
 
@@ -607,8 +747,8 @@ def create_app(
     async def fetch_gdrive(job: dict, work: Path, progress: Callable[[float], None]) -> dict[str, Any]:
         """Download one queued Drive file, then recognise it exactly as an upload (prepare_upload)."""
         s: Settings = state["settings"]
-        drive = drive_client()
         params = json.loads(job["params"])
+        drive = shared_client() if params.get("auth") == "sa" else drive_client()
         raw = work / "upload"
         expected = max(1, int(job["size"] or 1))
         received = [0]
