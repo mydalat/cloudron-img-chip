@@ -1,0 +1,33 @@
+// Pure helpers of the Google Drive dialog (drive-form.jsx); the server re-checks every choice.
+
+export function initialChoice(listing) {
+  return new Set((listing?.items || []).filter(it => it.supported).map(it => it.id));
+}
+
+export function choiceState(listing, chosen) {
+  const supported = (listing?.items || []).filter(it => it.supported);
+  const picked = supported.filter(it => chosen.has(it.id));
+  const max = listing?.max_files || Infinity;
+  return {
+    supported: supported.length,
+    count: picked.length,
+    bytes: picked.reduce((sum, it) => sum + (it.size || 0), 0),
+    videos: picked.filter(it => it.media === 'video').length,
+    tooMany: picked.length > max,
+    ids: picked.map(it => it.id),
+  };
+}
+
+export function submitLabel(state) {
+  return state.count ? 'Tải ' + state.count + ' tệp' : 'Chưa chọn tệp';
+}
+
+export function mediaLabel(item) {
+  return ({ image: 'Ảnh', video: 'Video', audio: 'Nhạc', folder: 'Thư mục', native: 'Google Docs', file: 'Tệp' })[item.media] || 'Tệp khác';
+}
+
+// The dialog's link field accepts what people paste: surrounding spaces or a leading "Link: " are not part of the URL.
+export function cleanLink(text) {
+  const match = String(text || '').match(/https?:\/\/\S+/);
+  return match ? match[0] : String(text || '').trim();
+}

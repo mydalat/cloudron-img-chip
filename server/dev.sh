@@ -2,6 +2,7 @@
 # Local backend for interface work: moto S3 server (in memory) + the API with auto-reload. Never uses real keys.
 #   server/dev.sh            API on 127.0.0.1:8000, S3 on 127.0.0.1:9000, Origin http://localhost:5173 (Vite)
 #   S3_OFF=1 server/dev.sh   no S3 at all: /api/status reports s3_configured=false (the "S3 not configured" screen)
+#   DEV_FAKE_DRIVE=1 server/dev.sh   Google Drive import against a fake Drive (server/tools/dev_drive.py lists the links)
 #   DEV_RELOAD=1 server/dev.sh   restart the API when server/app changes (off by default: a reload waits on open
 #                                event streams; shutdown is capped at 3 s either way)
 # Env overrides: API_PORT, S3_PORT, ORIGIN, SLOTS, VENV. State lives in .dev-<API_PORT>/; the S3 server keeps objects in
@@ -62,4 +63,6 @@ echo "==> API http://127.0.0.1:${API_PORT}  (Origin ${CLOUDRON_APP_ORIGIN}, ${SL
 cd "${ROOT}/server"
 RELOAD=()
 [[ "${DEV_RELOAD:-0}" == 1 ]] && RELOAD=(--reload --reload-dir "${ROOT}/server/app")
-"${VENV}/bin/uvicorn" app.main:app --host 127.0.0.1 --port "${API_PORT}" --timeout-graceful-shutdown 3 "${RELOAD[@]}"
+APP=app.main:app
+[[ "${DEV_FAKE_DRIVE:-0}" == 1 ]] && APP=tools.dev_drive:app
+"${VENV}/bin/uvicorn" "${APP}" --host 127.0.0.1 --port "${API_PORT}" --timeout-graceful-shutdown 3 "${RELOAD[@]}"

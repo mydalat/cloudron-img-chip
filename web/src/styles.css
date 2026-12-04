@@ -486,3 +486,28 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 .media-preview.audio { padding: 16px; }
 .media-preview img { max-width: 100%; max-height: 32vh; }
 .media-preview video { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: 65vh; object-fit: contain; background: #141820; }
+
+/* Tải lên: menu «Từ máy / Từ Google Drive» và hộp thoại Google Drive */
+.upload-menu { min-width: 210px; z-index: 20; }
+.upload-menu:not(.up) { top: calc(100% + 6px); }
+.menu.up { top: auto; bottom: calc(100% + 8px); transform-origin: bottom right; }
+.drive-form .drive-list { display: grid; gap: 8px; min-width: 0; }
+.drive-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.drive-title { font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+.drive-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 320px; max-height: min(320px, 45vh); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 14px; padding: 4px; }
+.drive-row label { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px; border-radius: 10px; font-weight: 500; cursor: pointer; }
+.drive-row.off label { cursor: default; }
+.drive-row.off .drive-name { opacity: .55; }
+.drive-form .check-all { display: flex; gap: 10px; font-weight: 600; }
+.drive-row.off .check { opacity: .45; }
+.drive-row .check { position: relative; top: auto; left: auto; flex: none; margin: 0; opacity: 1; }
+.drive-name { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.drive-single { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; }
+.drive-single .music-error { margin: 0; }
+@media (hover: hover) and (pointer: fine) { .drive-row:not(.off) label:hover { background: var(--tile); } }
+@media (max-width: 720px) {
+  .upload-inline-wrap { display: none; }
+  .upload-mobile-wrap { position: fixed; z-index: 19; right: calc(16px + env(safe-area-inset-right)); bottom: calc(18px + env(safe-area-inset-bottom)); }
+  .upload-mobile-wrap .btn.upload-mobile { position: static; }
+}
+@media (max-width: 720px), (pointer: coarse) { .drive-row .check { margin: 0 -9px; } }

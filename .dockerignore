@@ -5,3 +5,5 @@
 !cleanup-tmp.sh
 !env.sh.template
 server/**/__pycache__
+# Dev-only fake Google Drive (imports the tests, which are not in the image)
+server/tools/dev_drive.py

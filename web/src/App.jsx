@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
 import { mediaAccept, mediaInfo, progressPercent, splitMediaBatch } from './media.js';
 import { MusicForm } from './music-form.jsx';
+import { DriveForm } from './drive-form.jsx';
 import { MediaPlayer } from './media-player.jsx';
 import { mergeJobs, sortKeyOf } from './merge-jobs.js';
 import { liveTabs, openTab } from './tab.js';
@@ -89,6 +90,7 @@ export default function App() {
   const currentDialog = useRef(dialog);
   currentDialog.current = dialog;
   const closeMusic = () => setMusicDialogs(prev => prev.filter(entry => entry.key !== dialog?.key));
+  const [driveFolder, setDriveFolder] = useState(null);
   const [toasts, setToasts] = useState([]);
   const toast = useCallback((text, face = 'happy') => {
     const id = uid();
@@ -274,7 +276,7 @@ export default function App() {
 
   function askMusic(folderId, files, failedJob) {
     setMusicDialogs(prev => {
-      const existing = prev.find(entry => entry.mode === 'video' && entry.folderId === folderId && entry.failedJob === failedJob);
+      const existing = prev.find(entry => entry.mode === 'video' && !entry.drive && entry.folderId === folderId && entry.failedJob === failedJob);
       if (existing) return prev.map(entry => entry === existing ? { ...entry, files: [...entry.files, ...files] } : entry);
       return [...prev, { key: uid(), mode: 'video', folderId, files, failedJob }];
     });
@@ -292,11 +294,33 @@ export default function App() {
     if (dialog.mode === 'retry') {
       const job = await request('jobs/' + encodeURIComponent(dialog.failedJob.id) + '/retry', 'POST', choice);
       library.accept(job);
+    } else if (latest.drive) {
+      await importDrive(latest.folderId, latest.drive, { ...choice, ...settings });
     } else if (dialog.mode === 'video') {
       enqueue(latest.folderId, latest.files, latest.failedJob, { ...choice, ...settings });
     } else toast('Đã nhận yêu cầu nhập nhạc');
     closeMusic();
     refresh();
+  }
+
+  // Google Drive: the server downloads each chosen file and queues it as if it had been uploaded here.
+  async function importDrive(folderId, choice, fields = {}) {
+    const { jobs, skipped } = await request('folders/' + encodeURIComponent(folderId) + '/drive/import', 'POST',
+      { url: choice.url, file_ids: choice.file_ids, ...fields });
+    for (const job of jobs) library.accept(job);
+    toast('Đã nhận ' + jobs.length + ' tệp từ Google Drive' + (skipped.length ? ', bỏ qua ' + skipped.length + ' tệp không hỗ trợ' : ''));
+    refresh();
+  }
+
+  async function chooseDrive(choice) {
+    const folderId = driveFolder;
+    if (choice.videos) {
+      setDriveFolder(null);
+      setMusicDialogs(prev => [...prev, { key: uid(), mode: 'video', folderId, drive: choice, count: choice.videos }]);
+      return;
+    }
+    await importDrive(folderId, choice);
+    setDriveFolder(null);
   }
 
   function enqueue(folderId, files, failedJob, fields = {}) {
@@ -418,6 +442,7 @@ export default function App() {
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
               loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} jobs={jobs.filter(j => j.folder_id === openId)}
               onBack={() => setOpenId(null)} onUpload={files => chooseFiles(openId, files)}
+              onDrive={status?.gdrive_enabled && status?.s3_configured ? () => setDriveFolder(openId) : null}
               isMusic={openId === status?.music_folder_id} onLink={openId === status?.music_folder_id && status?.ytdlp_enabled
                 ? () => setMusicDialogs(prev => [...prev, { key: uid(), mode: 'link', folderId: openId }]) : null} refresh={refresh} toast={toast}
               onDeleteFolder={() => deleteFolders([openFolder.id])} folderDeleting={deletingIds.has(openFolder.id)} />
@@ -430,9 +455,12 @@ export default function App() {
         <footer className="credit">Made with <span role="img" aria-label="love">♥</span> by chip.vn</footer>
       </div>
       {dialog && toBody(<Overlay key={dialog.key} className="music-overlay" label={dialog.mode === 'link' ? 'Thêm nhạc từ link' : 'Chọn nhạc'} onCancel={closeMusic}>
-        <MusicForm mode={dialog.mode} count={dialog.files?.length} status={status || {}} onAccept={library.accept}
+        <MusicForm mode={dialog.mode} count={dialog.files?.length ?? dialog.count} status={status || {}} onAccept={library.accept}
           folderName={folders.find(f => f.id === status?.music_folder_id)?.name || status?.music_folder_name || 'music'}
           destinationName={folders.find(f => f.id === dialog.folderId)?.name} onComplete={useMusic} onCancel={closeMusic} />
+      </Overlay>)}
+      {driveFolder && !dialog && toBody(<Overlay key={'drive-' + driveFolder} className="music-overlay" label="Tải từ Google Drive" onCancel={() => setDriveFolder(null)}>
+        <DriveForm folderId={driveFolder} folderName={folders.find(f => f.id === driveFolder)?.name || ''} onChoose={chooseDrive} onCancel={() => setDriveFolder(null)} />
       </Overlay>)}
       <Toasts toasts={toasts} />
     </div>
@@ -603,7 +631,24 @@ function NewFolderCard({ onDone, used }) {
   );
 }
 
-function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder, folderDeleting, isMusic, onLink }) {
+// «Tải lên»: straight to the file picker, or, when Google Drive is configured, a menu of «Từ máy» and «Từ Google Drive».
+function UploadButton({ className, wrapClassName = '', up, onDevice, onDrive, children }) {
+  const [open, setOpen] = useState(false);
+  if (!onDrive) return <button className={className} aria-label="Tải lên" onClick={onDevice}>{children}</button>;
+  const pick = action => () => { setOpen(false); action(); };
+  return (
+    <div className={'menu-wrap ' + wrapClassName} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
+      onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); e.currentTarget.querySelector('button').focus(); } }}>
+      <button className={className} aria-label="Tải lên" aria-haspopup="true" aria-expanded={open} onClick={() => setOpen(o => !o)}>{children}</button>
+      {open && <div className={'menu upload-menu' + (up ? ' up' : '')}>
+        <button className="btn press" autoFocus onClick={pick(onDevice)}><UploadIcon /> Từ máy</button>
+        <button className="btn press" onClick={pick(onDrive)}><DriveIcon /> Từ Google Drive</button>
+      </div>}
+    </div>
+  );
+}
+
+function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder, folderDeleting, isMusic, onLink, onDrive }) {
   const [view, setView] = useState(() => localStorage.getItem('view') || 'grid');
   const [selecting, setSelecting] = useState(false);
   const [sel, setSel] = useState(() => new Set());
@@ -722,7 +767,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
             <button className="icon-btn danger press" aria-label={folderDeleting ? 'Đang xoá thư mục' : 'Xoá thư mục'} onClick={askDeleteFolder} disabled={folderDeleting}><TrashIcon /></button>
           ))}
           {onLink && <button className="btn press" onClick={onLink}>Nhập từ link</button>}
-          <button className="btn primary press upload-inline" aria-label="Tải lên" onClick={() => input.current.click()}><UploadIcon /> <span className="hide-sm">Tải lên</span></button>
+          <UploadButton className="btn primary press upload-inline" wrapClassName="upload-inline-wrap" onDevice={() => input.current.click()} onDrive={onDrive}><UploadIcon /> <span className="hide-sm">Tải lên</span></UploadButton>
           <input ref={input} type="file" accept={mediaAccept(isMusic)} multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
         </div>
       </div>
@@ -755,9 +800,9 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
       )}
 
       {!sel.size && !modal && !preview && !drag && toBody(
-        <button className="btn primary press upload-mobile" onClick={() => input.current.click()}>
+        <UploadButton className="btn primary press upload-mobile" wrapClassName="upload-mobile-wrap" up onDevice={() => input.current.click()} onDrive={onDrive}>
           <UploadIcon /> Tải lên
-        </button>
+        </UploadButton>
       )}
       {toBody(<div className={'bulk-bar' + (selecting && sel.size ? ' show' : '')} aria-hidden={!(selecting && sel.size)} inert={!(selecting && sel.size)}
         onFocus={(e) => { if (!(selecting && sel.size)) e.target.blur(); }}>
@@ -884,7 +929,7 @@ function ErrorActions({ job, isMusic, onRetry, onClear }) {
 function jobLabel(job) {
   if (job.error) return job.error;
   const phases = {
-    waiting_music: 'Đang chờ nhạc', downloading: 'Đang tải nhạc từ link', extracting: 'Đang tách tiếng', measuring: 'Đang đo âm lượng',
+    gdrive: 'Đang tải từ Google Drive', waiting_music: 'Đang chờ nhạc', downloading: 'Đang tải nhạc từ link', extracting: 'Đang tách tiếng', measuring: 'Đang đo âm lượng',
     encoding: 'Đang xuất video', checking: 'Đang kiểm chất lượng', uploading: 'Đang lưu lên S3',
   };
   if (phases[job.stage] && job.status !== 'done') return phases[job.stage];
@@ -996,7 +1041,7 @@ function Preview({ item, onClose, onDownload, onRename, onDelete }) {
           : <SmartImg src={item.download_url} alt={item.name} />}</div>
         <div className="lb-bar">
           <div><div className="tname">{item.name}</div><div className="tmeta">{mediaInfo(item)} · {fmtBytes(item.size)}</div>
-            {item.media === 'audio' && item.source && <p className="tmeta">Nguồn: {({ facebook: 'Facebook', tiktok: 'TikTok', video: 'Tiếng gốc của video', upload: 'Tệp tải lên' })[item.source] || item.source}</p>}
+            {item.media === 'audio' && item.source && <p className="tmeta">Nguồn: {({ facebook: 'Facebook', tiktok: 'TikTok', video: 'Tiếng gốc của video', upload: 'Tệp tải lên', gdrive: 'Google Drive' })[item.source] || item.source}</p>}
             {provenance?.source_note && <p className="tmeta">{provenance.source_note}</p>}
             {sourceError && <p className="tmeta" role="status">Chưa tải được thông tin nguồn. {sourceError}</p>}
             {provenance?.source_url && /^https:\/\//i.test(provenance.source_url) && <a href={provenance.source_url} target="_blank" rel="noopener noreferrer">Xem nguồn nhạc</a>}</div>
@@ -1130,6 +1175,7 @@ function Toasts({ toasts }) {
 const I = (d) => function Icon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>; };
 const PlusIcon = I(<path d="M12 5v14M5 12h14" />);
 const BackIcon = I(<path d="M15 18l-6-6 6-6" />);
+const DriveIcon = I(<path d="M7 18h10.5a4 4 0 0 0 .4-7.98A6 6 0 0 0 6.2 9.2 4.5 4.5 0 0 0 7 18z" />);
 const UploadIcon = I(<><path d="M12 16V4M7 9l5-5 5 5" /><path d="M5 20h14" /></>);
 const DownloadIcon = I(<><path d="M12 4v12M7 11l5 5 5-5" /><path d="M5 20h14" /></>);
 const EditIcon = I(<path d="M4 20h4L19 9l-4-4L4 16v4z" />);
