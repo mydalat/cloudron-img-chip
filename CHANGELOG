@@ -1,3 +1,11 @@
+[0.7.0]
+* Video lồng nhạc nay xuất đúng chuẩn Reel của Meta để đăng fanpage không bị giật: MP4 H.264 High, 30 hình/giây cố định, khung khoá mỗi 2 giây, màu bt709, âm AAC 48 kHz stereo 192k, phát được ngay khi đang tải (faststart), bỏ metadata.
+* Hình chỉ mã hoá một lần (chất lượng cao, CRF 17, preset slow), nhạc được cắt khớp đúng độ dài hình trong cùng lệnh; video HDR của iPhone được chuyển màu về chuẩn thường.
+* Không phóng to, không cắt khung: giữ kích thước và tỷ lệ gốc; chỉ thu nhỏ khi nguồn vượt mức H.264 cho phép (vd 4K dọc → 1080×1920).
+* Kiểm tra mới trước khi lưu: đúng codec, đúng 30/1, khung cách đều không hở, khung khoá đúng nhịp, tiếng không dài hơn hình, SSIM so với nguồn.
+* Xử lý lâu hơn trước (khoảng 4 giây cho mỗi giây video 1080p) và tệp lớn hơn (khoảng 15–18 Mb/s); hạn thời gian xử lý đã tính lại theo số đo.
+* Tải video không chọn nhạc (chỉ tách tiếng vào «music») không đổi.
+
 [0.6.1]
 * «Lên Drive»: hai tệp khác nhau trong app nhưng cùng tên và cùng nội dung, gửi cùng lúc vào một thư mục Drive, nay chỉ thành một bản (tệp sau báo «đã có trên Drive»), không còn bản « (1)» thừa.
 * Tệp gửi lỗi rồi được đổi tên trong app: bấm «Thử lại» sẽ lên Drive bằng tên mới, không dùng lại tên cũ đã bị tệp khác chiếm.
