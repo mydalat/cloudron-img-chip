@@ -117,7 +117,7 @@ export function MusicForm({ mode, count, status, folderName, destinationName, on
   }
   const title = standalone ? 'Thêm nhạc từ link' : mode === 'retry' ? 'Chọn nhạc để thử lại' : 'Tải lên ' + count + ' video';
   const pending = parent && !loadedItem && parent.status !== 'error';
-  return <form className="modal music-form" onSubmit={e => { e.preventDefault(); perform(false); }}>
+  return <form className="modal music-form" noValidate onSubmit={e => { e.preventDefault(); perform(false); }}>
     <h2>{title}</h2>
     <div className="music-body"><fieldset disabled={busy}>
       {!standalone && <label>Nguồn nhạc<select value={source} onChange={e => resetImport(() => setSource(e.target.value))}>
@@ -136,10 +136,11 @@ export function MusicForm({ mode, count, status, folderName, destinationName, on
       {source === 'link' && <><label>Link Facebook hoặc TikTok<input type="url" placeholder="https://…" required value={url} onChange={e => resetImport(() => setUrl(e.target.value))} /></label>
         <label>Ghi chú nguồn<input required value={note} maxLength={500} onChange={e => resetImport(() => setNote(e.target.value))} /></label></>}
       {!standalone && (source === 'file' || source === 'link') && !track && <button className="btn press" type="button" disabled={!catalog || pending} onClick={() => { if (parent?.status === 'error') resetImport(() => {}); else perform(true); }}>{parent?.status === 'error' ? 'Chọn lại nguồn' : 'Nhập để nghe thử'}</button>}
-      {track && !standalone && <div className="music-preview">
-        {mode !== 'retry' && <label>Bắt đầu từ {cueTime(start)}<input aria-label="Giây bắt đầu" type="range" step="0.1" min="0" max={maxStart} value={start} onChange={e => setStart(Number(e.target.value))} /></label>}
-        <MediaPlayer key={track.id} playerRef={player} item={track} start={start} />
-        <button className="btn press" type="button" onClick={() => { if (player.current) { player.current.currentTime = start; player.current.play().catch(() => setError('Chưa phát được bài nhạc.')); } }}>Nghe từ {cueTime(start)}</button>
+      {!standalone && (source === 'library' || track) && <div className="music-preview">
+        {mode !== 'retry' && <label>Bắt đầu từ {cueTime(start)}<input aria-label="Giây bắt đầu" type="range" step="0.1" min="0" max={maxStart} value={start} disabled={!track} onChange={e => setStart(Number(e.target.value))} /></label>}
+        {track ? <MediaPlayer key={track.id} playerRef={player} item={track} start={start} />
+          : <p className="tmeta player-placeholder">{catalog ? 'Chọn nguồn khác để thêm bài nhạc.' : error ? 'Chưa tải được bài nhạc.' : 'Đang tải bài nhạc…'}</p>}
+        <button className="btn press" type="button" disabled={!track} onClick={() => { if (player.current) { player.current.currentTime = start; player.current.play().catch(() => setError('Chưa phát được bài nhạc.')); } }}>Nghe từ {cueTime(start)}</button>
       </div>}
     </fieldset>
     {busy || pending ? <p className="tmeta" role="status">{busy ? (receiving ? 'Đang tải ' + Math.round(receiving * 100) + '%' : 'Đang gửi…') : 'Đang nhập nhạc vào thư viện…'}</p> : null}

@@ -429,7 +429,7 @@ export default function App() {
         </main>
         <footer className="credit">Made with <span role="img" aria-label="love">♥</span> by chip.vn</footer>
       </div>
-      {dialog && toBody(<Overlay key={dialog.key} label={dialog.mode === 'link' ? 'Thêm nhạc từ link' : 'Chọn nhạc'} onCancel={closeMusic}>
+      {dialog && toBody(<Overlay key={dialog.key} className="music-overlay" label={dialog.mode === 'link' ? 'Thêm nhạc từ link' : 'Chọn nhạc'} onCancel={closeMusic}>
         <MusicForm mode={dialog.mode} count={dialog.files?.length} status={status || {}} onAccept={library.accept}
           folderName={folders.find(f => f.id === status?.music_folder_id)?.name || status?.music_folder_name || 'music'}
           destinationName={folders.find(f => f.id === dialog.folderId)?.name} onComplete={useMusic} onCancel={closeMusic} />
@@ -951,7 +951,7 @@ function useExit() {
   return [closing, exit];
 }
 
-function Overlay({ label, closing, onCancel, children }) {
+function Overlay({ label, className = '', closing, onCancel, children }) {
   const ref = useRef(null);
   // Remember the opener while rendering: a child's autoFocus moves focus before any effect runs.
   const [opener] = useState(() => document.activeElement);
@@ -967,7 +967,7 @@ function Overlay({ label, closing, onCancel, children }) {
     };
   }, [opener]);
   return (
-    <dialog ref={ref} aria-label={label} className={'overlay' + (closing ? ' closing' : '')}
+    <dialog ref={ref} aria-label={label} className={['overlay', className, closing && 'closing'].filter(Boolean).join(' ')}
       onCancel={(e) => { e.preventDefault(); onCancel(); }}
       onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
       {children}
