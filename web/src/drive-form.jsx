@@ -98,6 +98,6 @@ function LinkForm({ folderId, folderName, onChoose, onCancel }) {
       {error && <p className="music-error" role="alert">{error}</p>}
     </div>
     <div className="modal-actions"><button type="button" className="btn press" onClick={onCancel}>Đóng</button>
-      <button className="btn primary press spin-label" aria-busy={busy || undefined} disabled={busy || (listing && (!state.count || state.tooMany))}>{listing ? submitLabel(state) : 'Xem trước'}</button></div>
+      <button className="btn primary press" disabled={busy || (listing && (!state.count || state.tooMany))}>{listing ? submitLabel(state) : 'Xem trước'}</button></div>
   </form>;
 }

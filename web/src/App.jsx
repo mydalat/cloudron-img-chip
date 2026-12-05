@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
 import { formatTime, mediaAccept, mediaInfo, progressPercent, splitMediaBatch, videoHint } from './media.js';
@@ -16,15 +16,8 @@ import { useLibrary } from './use-library.js';
 import { CLEANUP_RANGES, cleanupIds, cleanupText, cleanupChooseLabel } from './folder-cleanup.js';
 import { downloadName, zipErrorMessage, ZIP_MAX_ITEMS } from './download-name.js';
 import { confirmText, FOLDERS_PER_REQUEST, idleSelection, resultText, selectionReducer, settleText, stillThere } from './folder-delete.js';
-import { mountChromeOrb } from './chrome-orb.js';
 
 const MAX_UPLOADS = 3;
-// One switch for the upload button's glass body and chrome orb (top bar and the phone's floating button); false brings back
-// the plain primary button.
-const HERO_UPLOAD = true;
-// Edge refraction needs an SVG filter on the backdrop (Chromium); Safari (prefixed backdrop-filter) and the rest get frosted glass.
-const REFRACT = HERO_UPLOAD && typeof CSS !== 'undefined' && CSS.supports('backdrop-filter', 'url(#hero-glass)') && !CSS.supports('-webkit-backdrop-filter', 'none');
-const UPLOAD_CLASS = HERO_UPLOAD ? 'btn btn-hero press' + (REFRACT ? ' refract' : '') : 'btn primary press';
 const BATCH = 500; // ids per rename/delete request (server limit)
 const FACES = ['happy', 'sleepy', 'surprised', 'wink', 'dizzy', 'excited', 'curious', 'love'];
 const art = (n) => `./art/${n}.webp`;
@@ -488,7 +481,6 @@ export default function App() {
 
   return (
     <div className="stage">
-      {REFRACT && <GlassFilter />}
       <div className="shell">
         <header className="top">
           <div className="top-start">
@@ -502,9 +494,9 @@ export default function App() {
           <Segmented label="Màn chính" value={tab} onChange={(v) => { setTab(v); if (v === 'queue') setOpenId(null); }}
             options={[{ value: 'folders', label: 'Thư mục' }, { value: 'queue', label: 'Hàng chờ', badge: jobs.length }]} />
           <div className="top-end">
-            <UploadButton className={UPLOAD_CLASS + ' top-upload'} wrapClassName="top-upload-wrap" disabled={status?.s3_configured === false}
+            <UploadButton className="btn primary press top-upload" wrapClassName="top-upload-wrap"
               onDevice={() => pick(mediaAccept(isMusicOpen))} onDrive={openFolder && canDrive ? () => setDriveFolder(openFolder.id) : null}>
-              <UploadFace label="Tải tệp lên" disabled={status?.s3_configured === false} />
+              <UploadIcon /> Tải tệp lên
             </UploadButton>
             <input ref={picker} type="file" multiple hidden onChange={e => { if (openFolder) chooseFiles(openFolder.id, e.target.files); e.target.value = ''; }} />
           </div>
@@ -671,7 +663,7 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
         <div className="bulk-actions">
           {onExport && <button className="btn primary press" aria-label="Lên Drive" onClick={() => onExport(chosen)} disabled={working || !chosen.length}
             tabIndex={barShown ? undefined : -1}><DriveIcon /> <span className="hide-sm">Lên Drive</span></button>}
-          <button className="btn danger press" aria-label={working ? 'Đang xoá' : 'Xoá'} onClick={() => setConfirm(true)} disabled={working} aria-busy={working || undefined}
+          <button className="btn danger press" aria-label={working ? 'Đang xoá' : 'Xoá'} onClick={() => setConfirm(true)} disabled={working}
             tabIndex={barShown ? undefined : -1}><TrashIcon /> <span className="hide-sm">{working ? 'Đang xoá…' : 'Xoá'}</span></button>
         </div>
       </div>)}
@@ -771,77 +763,21 @@ function NewFolderCard({ onDone, used }) {
 }
 
 // «Tải lên»: straight to the file picker, or, when Google Drive is configured, a menu of «Từ máy» and «Từ Google Drive».
-function UploadButton({ className, wrapClassName = '', up, disabled, onDevice, onDrive, children }) {
+function UploadButton({ className, wrapClassName = '', up, onDevice, onDrive, children }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef(null);
-  if (!onDrive) return <button className={className} aria-label="Tải lên" disabled={disabled} onClick={onDevice}>{children}</button>;
+  if (!onDrive) return <button className={className} aria-label="Tải lên" onClick={onDevice}>{children}</button>;
   // Focus the trigger first: the menu item is removed, and the dialog returns focus to whatever opened it.
   const pick = action => () => { trigger.current?.focus(); setOpen(false); action(); };
   return (
     <div className={'menu-wrap ' + wrapClassName} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
       onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); e.currentTarget.querySelector('button').focus(); } }}>
-      <button ref={trigger} className={className} aria-label="Tải lên" aria-haspopup="true" aria-expanded={open} disabled={disabled} onClick={() => setOpen(o => !o)}>{children}</button>
+      <button ref={trigger} className={className} aria-label="Tải lên" aria-haspopup="true" aria-expanded={open} onClick={() => setOpen(o => !o)}>{children}</button>
       {open && <div className={'menu upload-menu' + (up ? ' up' : '')}>
         <button className="btn press" autoFocus onClick={pick(onDevice)}><UploadIcon /> Từ máy</button>
         <button className="btn press" onClick={pick(onDrive)}><DriveIcon /> Từ Google Drive</button>
       </div>}
     </div>
-  );
-}
-
-// Bends what is behind the upload button's rim (used by backdrop-filter in .btn-hero.refract).
-function GlassFilter() {
-  return (
-    <svg className="glass-defs" width="0" height="0" aria-hidden="true" focusable="false">
-      <filter id="hero-glass" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
-        <feTurbulence type="fractalNoise" baseFrequency="0.012 0.05" numOctaves="2" seed="5" result="noise" />
-        <feDisplacementMap in="SourceGraphic" in2="noise" scale="18" xChannelSelector="R" yChannelSelector="G" />
-      </filter>
-    </svg>
-  );
-}
-
-// The label of the upload button: with HERO_UPLOAD a chrome orb holding the arrow, otherwise the plain icon.
-function UploadFace({ label, disabled = false }) {
-  if (!HERO_UPLOAD) return <><UploadIcon /> {label}</>;
-  return <><span className="hero-glass" aria-hidden="true" /><ChromeOrb disabled={disabled} /><span className="hero-label">{label}</span></>;
-}
-
-// The canvas sits under the arrow inside the orb; pointing at the button speeds the bands up.
-function ChromeOrb({ disabled }) {
-  const canvas = useRef(null);
-  const orb = useRef(null);
-  const paint = 'orb-arrow-' + useId().replace(/[^\w-]/g, '');
-  // Mounted once; the effect below passes later changes of disabled to the running orb.
-  useEffect(() => {
-    const el = canvas.current;
-    orb.current = mountChromeOrb(el, { disabled });
-    if (!orb.current) return;
-    const button = el.closest('button');
-    const fast = () => orb.current?.setSpeed(2.4);
-    const slow = () => orb.current?.setSpeed(1);
-    button?.addEventListener('pointerenter', fast);
-    button?.addEventListener('pointerleave', slow);
-    return () => {
-      button?.removeEventListener('pointerenter', fast);
-      button?.removeEventListener('pointerleave', slow);
-      orb.current?.destroy();
-      orb.current = null;
-    };
-  }, []);
-  useEffect(() => { orb.current?.setDisabled(disabled); }, [disabled]);
-  return (
-    <span className="hero-orb" aria-hidden="true">
-      <canvas ref={canvas} className="hero-orb-gl" />
-      <svg className="hero-orb-icon" viewBox="0 0 24 24">
-        <defs>
-          <linearGradient id={paint} x1="7" y1="19" x2="17" y2="5" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stopColor="#144C99" /><stop offset="1" stopColor="#2B6CF3" />
-          </linearGradient>
-        </defs>
-        <path d="M12 4.2l6.6 7h-4.1V19.5h-5V11.2H5.4z" fill={`url(#${paint})`} />
-      </svg>
-    </span>
   );
 }
 
@@ -970,9 +906,9 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
             <button className={'btn press' + (selecting ? ' active' : '')} onClick={() => (selecting ? exitSelect() : setSelecting(true))}>{selecting ? 'Xong' : 'Chọn'}</button>
           )}
           {!loading && (!folder.items.length && !jobs.length ? (
-            <button className="btn danger press" onClick={askDeleteFolder} disabled={folderDeleting} aria-busy={folderDeleting || undefined}><TrashIcon /> {folderDeleting ? 'Đang xoá…' : 'Xoá thư mục'}</button>
+            <button className="btn danger press" onClick={askDeleteFolder} disabled={folderDeleting}><TrashIcon /> {folderDeleting ? 'Đang xoá…' : 'Xoá thư mục'}</button>
           ) : !pending.length && (
-            <button className="icon-btn danger press" aria-label={folderDeleting ? 'Đang xoá thư mục' : 'Xoá thư mục'} onClick={askDeleteFolder} disabled={folderDeleting} aria-busy={folderDeleting || undefined}><TrashIcon /></button>
+            <button className="icon-btn danger press" aria-label={folderDeleting ? 'Đang xoá thư mục' : 'Xoá thư mục'} onClick={askDeleteFolder} disabled={folderDeleting}><TrashIcon /></button>
           ))}
           {onLink && <button className="btn press" onClick={onLink}>Nhập từ link</button>}
           <input ref={input} type="file" accept={mediaAccept(isMusic)} multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
@@ -1008,8 +944,8 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
       )}
 
       {!sel.size && !modal && !preview && !drag && toBody(
-        <UploadButton className={UPLOAD_CLASS + ' upload-mobile'} wrapClassName="upload-mobile-wrap" up onDevice={() => input.current.click()} onDrive={onDrive}>
-          <UploadFace label="Tải lên" />
+        <UploadButton className="btn primary press upload-mobile" wrapClassName="upload-mobile-wrap" up onDevice={() => input.current.click()} onDrive={onDrive}>
+          <UploadIcon /> Tải lên
         </UploadButton>
       )}
       {toBody(<div className={'bulk-bar' + (selecting && sel.size ? ' show' : '')} aria-hidden={!(selecting && sel.size)} inert={!(selecting && sel.size)}
@@ -1018,7 +954,7 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
         <button className="bulk-clear press hide-sm" onClick={exitSelect}>Bỏ chọn</button>
         <div className="bulk-actions">
           <button className="btn primary press" aria-label={selected.length > 1 ? `Tải ZIP ${selected.length} tệp` : 'Tải về'} onClick={() => download(selected)}
-            disabled={zipping} aria-busy={zipping || undefined}><DownloadIcon /> <span className="hide-sm">{selected.length > 1 ? 'Tải ZIP' : 'Tải về'}</span></button>
+            disabled={zipping}><DownloadIcon /> <span className="hide-sm">{selected.length > 1 ? 'Tải ZIP' : 'Tải về'}</span></button>
           {onExport && <button className="btn press wide-only" aria-label="Lên Drive" onClick={() => onExport(selected)}><DriveIcon /> <span className="hide-sm">Lên Drive</span></button>}
           <button className="btn press wide-only" aria-label="Đổi tên" onClick={() => setModal({ type: 'rename', items: selected })}><EditIcon /> <span className="hide-sm">Đổi tên</span></button>
           <button className="btn danger press" aria-label="Xoá" onClick={() => setModal({ type: 'delete', items: selected })}><TrashIcon /> <span className="hide-sm">Xoá</span></button>

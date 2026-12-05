@@ -250,6 +250,6 @@ export function SharedDrivePicker({ folderId, onChoose, onCancel, destination })
       {error && <p className="music-error" role="alert">{error}</p>}
     </div>
     <div className="modal-actions"><button type="button" className="btn press" onClick={onCancel}>Đóng</button>
-      <button className="btn primary press spin-label" aria-busy={busy || undefined} disabled={!ready}>{pickFolder ? plan.label : busy ? 'Đang gửi…' : selecting ? 'Đang chọn…' : importLabel(choice)}</button></div>
+      <button className="btn primary press" disabled={!ready}>{pickFolder ? plan.label : busy ? 'Đang gửi…' : selecting ? 'Đang chọn…' : importLabel(choice)}</button></div>
   </form>;
 }

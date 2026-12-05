@@ -54,7 +54,7 @@ test('video form offers extraction into the configured music folder before loadi
       assert.match(html, /Tải lên 2 video/);
       assert.match(html, /Không chọn nhạc: chỉ tách tiếng vào Âm thanh/);
       assert.match(html, /<option value="none" selected="">/);
-      assert.match(html, /<button class="btn primary press spin-label">Tách tiếng<\/button>/);
+      assert.match(html, /<button class="btn primary press">Tách tiếng<\/button>/);
       assert.doesNotMatch(html, /Nhập để nghe thử/);
     }
     assert.doesNotMatch(render('retry', 'Clip mới'), /value="none"/);
