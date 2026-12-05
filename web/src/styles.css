@@ -64,7 +64,7 @@
   --btn-secondary-active: #E6E9EE;
   --btn-secondary-lift: 0 1px 2px rgba(16,24,40,.06);
   --btn-danger-face: #C0392B;
-  --btn-danger-ink: #922B21; /* text-only danger: 6.9:1 on the pressed face #E6E9EE, #C0392B drops to 4.6 */
+  --btn-danger-ink: #922B21; /* text-only danger: 6.7:1 on the pressed face #E6E9EE, #C0392B drops to 4.5 */
   --btn-danger-shade: rgba(17,17,25,.14);
   --btn-danger-shadow: rgba(192,57,43,.95);
   --btn-danger-deep: #8f1922; /* «Giữ để xoá» đang tô: sắc đậm của --btn-danger-face, chữ trắng vẫn đọc được */
