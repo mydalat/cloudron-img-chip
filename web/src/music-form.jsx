@@ -147,6 +147,6 @@ export function MusicForm({ mode, count, status, folderName, destinationName, on
     {error && <div className="music-error" role="alert">{error} {!catalog && <button className="btn press" type="button" onClick={() => { setError(''); setReload(n => n + 1); }}>Thử tải lại</button>}</div>}
     </div>
     <div className="modal-actions"><button type="button" className="btn press" onClick={onCancel}>Đóng</button>
-      <button className="btn primary press" disabled={busy || (source !== 'none' && !catalog) || (source === 'library' && !selected) || (source === 'link' && !status.ytdlp_enabled)}>{standalone ? 'Nhập nhạc' : mode === 'retry' ? 'Thử lại' : source === 'none' ? 'Tách tiếng' : 'Lồng nhạc'}</button></div>
+      <button className="btn primary press spin-label" aria-busy={busy || undefined} disabled={busy || (source !== 'none' && !catalog) || (source === 'library' && !selected) || (source === 'link' && !status.ytdlp_enabled)}>{standalone ? 'Nhập nhạc' : mode === 'retry' ? 'Thử lại' : source === 'none' ? 'Tách tiếng' : 'Lồng nhạc'}</button></div>
   </form>;
 }

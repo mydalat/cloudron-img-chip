@@ -35,6 +35,7 @@
   --bar-btn-active: #292b30;
   --bar-btn-edge: rgba(255, 255, 255, 0.14);
   --bar-danger-ink: #ff989d;
+  --bar-danger-edge: rgba(255, 152, 157, 0.5);
   --bar-ink-soft: rgba(255, 255, 255, 0.78);
   --radius: 22px;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -49,24 +50,35 @@
   --btn-primary-hover: linear-gradient(180deg, #103E7E, #0C3063);
   --btn-primary-active: linear-gradient(180deg, #0C3063, #082347);
   --btn-primary-edge: #0C3063;
-  --btn-primary-shadow: rgba(12,48,99,.95);
+  --btn-primary-shadow: rgba(12,48,99,.45);
   --btn-on-primary: var(--on-dark);
   --btn-focus-ring: 0 0 0 1px var(--on-dark), 0 0 0 3px var(--focus);
   --btn-disabled-face: #F2F4F7;
   --btn-disabled-ink: #A9ABB6;
   --btn-disabled-edge: #E1E3E8;
-  --btn-secondary-face: linear-gradient(180deg, #F2F4F7, #E1E3E8);
-  --btn-secondary-edge: #D1D3DB;
+  /* Nút phụ: nền gần trắng, viền mảnh (thấy rõ trên trắng và trên ô xám --tile), không gradient, không ánh trong */
+  --btn-secondary-face: #FCFCFD;
+  --btn-secondary-edge: #C9CDD5;
   --btn-secondary-ink: #111119;
-  --btn-secondary-hover: #E1E3E8;
-  --btn-secondary-active: #D1D3DB;
+  --btn-secondary-hover: #F2F4F7;
+  --btn-secondary-active: #E6E9EE;
+  --btn-secondary-lift: 0 1px 2px rgba(16,24,40,.06);
   --btn-danger-face: #C0392B;
-  --btn-danger-ink: #922B21; /* text-only danger: 5.43:1 on the pressed face #D1D3DB, #C0392B drops to 3.64 */
+  --btn-danger-ink: #922B21; /* text-only danger: 6.9:1 on the pressed face #E6E9EE, #C0392B drops to 4.6 */
   --btn-danger-shade: rgba(17,17,25,.14);
   --btn-danger-shadow: rgba(192,57,43,.95);
   --btn-danger-deep: #8f1922; /* «Giữ để xoá» đang tô: sắc đậm của --btn-danger-face, chữ trắng vẫn đọc được */
-  --btn-sheen: inset 0 1px 0 rgba(255,255,255,.33);
-  --btn-drop: 0 3px 4px -1px;
+  --btn-sheen: inset 0 1px 0 rgba(255,255,255,.18);
+  --btn-drop: 0 2px 3px -1px;
+  /* «Tải tệp lên»: kính ám navy (chữ trắng ≥ 4,7:1 ở giữa nút kể cả khi rê, trên nền trắng), viền cầu vồng mảnh */
+  --hero-glass: linear-gradient(180deg, rgba(50,106,188,.82), rgba(20,76,153,.92));
+  --hero-glass-hover: linear-gradient(180deg, rgba(60,116,200,.84), rgba(24,82,162,.93));
+  --hero-glass-active: linear-gradient(180deg, rgba(20,70,140,.88), rgba(12,48,99,.94));
+  --hero-edge: rgba(255,255,255,.3);
+  --hero-lift: inset 0 1px 0 rgba(255,255,255,.45), inset 0 -1px 0 rgba(4,22,52,.28), inset 0 0 14px rgba(255,255,255,.12), 0 6px 16px -6px rgba(20,76,153,.6);
+  --hero-lift-hover: inset 0 1px 0 rgba(255,255,255,.6), inset 0 -1px 0 rgba(4,22,52,.28), inset 0 0 18px rgba(255,255,255,.2), 0 8px 20px -6px rgba(20,76,153,.65);
+  --hero-rim: conic-gradient(from 210deg, rgba(255,255,255,.85), #a8dcff, #c9b8ff, #ffc4e6, #fff0b0, #b6f5d6, rgba(255,255,255,.85));
+  --hero-orb-chrome: radial-gradient(circle at 34% 28%, #ffffff 0 8%, transparent 22%), linear-gradient(170deg, #f1f4f8 0 30%, #0c0f15 31% 52%, #c9d1dc 53% 62%, #11151c 63%);
   --btn-radius: 12px;
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif;
   color: var(--ink);
@@ -132,7 +144,7 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   --button-active: var(--btn-secondary-active);
   --button-edge: var(--btn-secondary-edge);
   --button-ink: var(--btn-secondary-ink);
-  --button-lift: 0 1px 0 rgba(17,17,25,.04), inset 0 1px 0 rgba(255,255,255,.55);
+  --button-lift: var(--btn-secondary-lift);
   background: var(--button-face); border: 1px solid var(--button-edge);
   box-shadow: var(--button-lift);
   color: var(--button-ink);
@@ -169,6 +181,73 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
 @media (forced-colors: active) {
   :is(.btn, .icon-btn):focus-visible, .retry-file:focus-within { outline: 2px solid Highlight; outline-offset: 2px; }
 }
+
+/* Đang tải (aria-busy="true", nút đồng thời disabled): giữ mặt của biến thể, biểu tượng đầu thành vòng xoay cùng cỡ nên
+   bề rộng không đổi; nút chỉ có chữ (.spin-label) giấu chữ và xoay ở giữa. */
+:is(.btn, .icon-btn)[aria-busy="true"], :is(.btn, .icon-btn)[aria-busy="true"]:disabled {
+  background: var(--button-face); color: var(--button-ink); border-color: var(--button-edge); box-shadow: var(--button-lift); cursor: progress;
+}
+:is(.btn, .icon-btn)[aria-busy="true"] > svg:first-child { border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: btn-spin 700ms linear infinite; }
+:is(.btn, .icon-btn)[aria-busy="true"] > svg:first-child > * { visibility: hidden; }
+.btn.spin-label[aria-busy="true"], .btn.spin-label[aria-busy="true"]:disabled { position: relative; color: transparent; }
+.btn.spin-label[aria-busy="true"]::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px;
+  border: 2px solid var(--button-ink); border-top-color: transparent; border-radius: 50%; animation: btn-spin 700ms linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.btn, .icon-btn)[aria-busy="true"] > svg:first-child, .btn.spin-label[aria-busy="true"]::after { animation-duration: 1.6s; }
+}
+@keyframes btn-spin { from { transform: scale(0.84) rotate(0deg); } to { transform: scale(0.84) rotate(360deg); } }
+
+/* «Tải tệp lên»: thân kính ám navy, viền cầu vồng, viên chrome WebGL bên trái. Chỉ nút này; tắt bằng HERO_UPLOAD (App.jsx).
+   Lớp: nền nút = màu kính; ::before = kính mờ phần giữa; .hero-glass = vành 7 px khúc xạ (SVG #hero-glass nơi hỗ trợ);
+   ::after = viền cầu vồng 1 px. */
+.btn.btn-hero {
+  --button-face: var(--hero-glass);
+  --button-hover: var(--hero-glass-hover);
+  --button-active: var(--hero-glass-active);
+  --button-edge: var(--hero-edge);
+  --button-ink: var(--btn-on-primary);
+  --button-lift: var(--hero-lift);
+  --orb: 36px;
+  position: relative; isolation: isolate; gap: 10px; padding: 0 20px 0 4px; border-radius: 999px;
+  text-shadow: 0 1px 1px rgba(4, 22, 52, 0.35);
+  transition: transform var(--dur-press) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+.btn-hero::before, .hero-glass { content: ""; position: absolute; z-index: -1; border-radius: inherit; pointer-events: none; }
+.btn-hero::before { inset: 7px; -webkit-backdrop-filter: blur(12px) saturate(1.6); backdrop-filter: blur(12px) saturate(1.6); }
+.hero-glass {
+  inset: 0; padding: 7px;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  -webkit-backdrop-filter: blur(12px) saturate(1.6); backdrop-filter: blur(12px) saturate(1.6);
+}
+.btn-hero.refract .hero-glass { backdrop-filter: blur(3px) saturate(1.7) url(#hero-glass); }
+.btn-hero::after {
+  content: ""; position: absolute; inset: -1px; z-index: 1; padding: 1px; border-radius: inherit; background: var(--hero-rim); opacity: 0.9; pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.hero-label { position: relative; }
+.hero-orb {
+  position: relative; flex: none; width: var(--orb); height: var(--orb); border-radius: 50%;
+  background: var(--hero-orb-chrome); background-color: #0c0f15;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 0 0 2.5px rgba(8, 30, 66, 0.35), 0 2px 6px rgba(4, 18, 44, 0.45);
+  transition: transform var(--dur-press) var(--ease-out), filter var(--dur-fast) ease;
+}
+.hero-orb-gl { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; }
+/* Mũi tên nằm trên canvas, có quầng trắng mảnh để tách khỏi dải tối của kim loại */
+.hero-orb-icon { position: absolute; z-index: 1; left: 50%; top: 50%; width: 64%; height: 64%; transform: translate(-50%, -50%); filter: drop-shadow(0 0 1.5px rgba(255, 255, 255, 0.95)) drop-shadow(0 1px 1px rgba(4, 18, 44, 0.4)); }
+@media (hover: hover) and (pointer: fine) {
+  .btn.btn-hero:not(:disabled):hover { --button-lift: var(--hero-lift-hover); box-shadow: var(--hero-lift-hover); }
+}
+.btn.btn-hero.press:not(:disabled):active { transform: translateY(1px) scale(0.985); }
+.btn-hero:not(:disabled):active .hero-orb { transform: scale(0.9); }
+.btn-hero:disabled { text-shadow: none; }
+.btn-hero:disabled::after, .btn-hero:disabled .hero-glass { opacity: 0; }
+.btn-hero:disabled .hero-orb { filter: grayscale(1) opacity(0.45); box-shadow: none; }
+@media (max-width: 720px), (pointer: coarse) { .btn.btn-hero { --orb: 40px; } }
+@media (forced-colors: active) { .btn-hero::after, .hero-glass, .btn-hero::before { display: none; } }
 
 /* Lưới thư mục */
 .folder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 16px; }
@@ -321,7 +400,8 @@ h2 { font-size: 18px; margin: 12px 0 4px; }
   --button-edge: var(--bar-btn-edge); --button-ink: var(--on-dark);
   --button-lift: 0 1px 0 rgba(0,0,0,.04), inset 0 1px 0 rgba(255,255,255,.08);
 }
-.bulk-bar .btn.danger { --button-ink: var(--bar-danger-ink); }
+/* «Xoá» trên thanh tối: chữ hồng đỏ và viền đỏ mảnh, mặt giữ như nút phụ của thanh */
+.bulk-bar .btn.danger { --button-ink: var(--bar-danger-ink); --button-edge: var(--bar-danger-edge); }
 .bulk-actions { display: flex; gap: 6px; align-items: center; }
 
 .dropzone, .empty { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding: 40px 20px; border-radius: 26px; }
