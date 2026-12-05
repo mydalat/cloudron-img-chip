@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ready, request, upload } from './api.js';
-import { mediaAccept, mediaInfo, progressPercent, splitMediaBatch } from './media.js';
-import { MusicForm } from './music-form.jsx';
+import { formatTime, mediaAccept, mediaInfo, progressPercent, splitMediaBatch, videoHint } from './media.js';
+import { cardState, filterCounts, filterOptions, folderSummary, jobLabel, matchesFilter, resultLabels, STAGE } from './folder-view-model.js';import { MusicForm } from './music-form.jsx';
 import { DriveForm } from './drive-form.jsx';
 import { DriveExportForm } from './drive-export-form.jsx';
 import { exportBody, exportKinds, folderKinds } from './drive-export.js';
@@ -71,11 +71,6 @@ function fmtBytes(n) {
   if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
-// The API keeps the library's labels; the card says what was removed in Vietnamese. Brand names stay as they are.
-function signalLabel(signal) {
-  const visible = signal.match(/^(.+?) visible watermark\b/i);
-  return visible ? `Đã gỡ watermark ${visible[1]}` : `Đã gỡ ${signal}`;
-}
 function ago(t) {
   const s = Math.round((Date.now() - Date.parse(t)) / 1000);
   if (s < 60) return 'vừa xong';
@@ -94,6 +89,16 @@ export default function App() {
   currentDialog.current = dialog;
   const closeMusic = () => setMusicDialogs(prev => prev.filter(entry => entry.key !== dialog?.key));
   const [driveFolder, setDriveFolder] = useState(null);
+  // Phone and tablet: the sidebar opens as a drawer from the menu button.
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => {
+    const wide = window.matchMedia('(min-width: 1024px)');
+    const close = () => { if (wide.matches) setDrawer(false); };
+    wide.addEventListener('change', close);
+    return () => wide.removeEventListener('change', close);
+  }, []);
+  // A picture chosen on this device stands for its card while it is sent and cleaned (by upload id, local or server job).
+  const previews = useRef(new Map());
   // «Lên Drive»: { items: ids, folderIds: ids, count, kinds } of the files going up, while its dialog is open.
   const [driveExport, setDriveExport] = useState(null);
   const [toasts, setToasts] = useState([]);
@@ -345,8 +350,10 @@ export default function App() {
       const patch = change => setLocalJobs(js => js.map(j => j.id === id ? { ...j, ...change } : j));
       const created = stamp();
       const clientId = newUploadId(); // sent with the file: the server keeps it on the job, so this upload can be found again
+      const media = fields.music_item_id || fields.music_job_id || videoHint(file) ? 'video' : 'image';
+      if (media === 'image' && file.type?.startsWith('image/')) previews.current.set(clientId, URL.createObjectURL(file));
       setLocalJobs(js => [...js, { id, local: true, client_upload_id: clientId, folder_id: folderId, name: file.name,
-        size: file.size, status: 'queued', progress: 0, created_at: created }]);
+        size: file.size, status: 'queued', progress: 0, created_at: created, media }]);
       const task = () => (patch({ status: 'uploading', started_at: new Date().toISOString() }), upload(folderId, file, progress => patch({ progress }), limitMb && limitMb * 1024 * 1024, clientId, fields)).then(async job => {
         placed.current.set(job.id, created);
         returned.current.add(job.id);
@@ -429,6 +436,39 @@ export default function App() {
   const exportFolders = canExport ? chosen => setDriveExport({ folderIds: chosen.map(f => f.id),
     count: chosen.reduce((n, f) => n + (f.item_count || 0), 0), kinds: folderKinds(chosen) }) : null;
 
+  // A preview goes once no card of its upload is left (the finished image has its own thumbnail by then).
+  const previewIds = jobs.map(j => j.client_upload_id).filter(Boolean).join(',');
+  useEffect(() => {
+    const live = new Set(previewIds.split(','));
+    for (const [id, url] of previews.current) if (!live.has(id)) { URL.revokeObjectURL(url); previews.current.delete(id); }
+  }, [previewIds]);
+  const previewOf = job => previews.current.get(job.client_upload_id);
+
+  // Tools of the sidebar and the upload button of the top bar send files to the open folder; with none open they ask for one.
+  const isMusicOpen = Boolean(openFolder) && openFolder.id === status?.music_folder_id;
+  const picker = useRef(null);
+  const needFolder = () => {
+    toast('Hãy chọn hoặc tạo một thư mục trước', 'curious');
+    setTab('folders');
+    setOpenId(null);
+  };
+  const pick = accept => {
+    if (!openFolder) { needFolder(); return; }
+    picker.current.accept = accept;
+    picker.current.click();
+  };
+  const tool = name => {
+    if (name === 'clean' && isMusicOpen) { toast('Thư mục nhạc chỉ nhận nhạc và video', 'curious'); return; }
+    pick(name === 'clean' ? 'image/*' : 'video/*');
+  };
+  const canDrive = Boolean((status?.gdrive_enabled || status?.gdrive_sa_enabled) && status?.s3_configured);
+  const openFromSide = id => { setTab('folders'); setOpenId(id); setDrawer(false); };
+  const sidebar = inDrawer => (
+    <Sidebar folders={folders} jobs={jobs} openId={tab === 'folders' ? openId : null} booting={booting} deleting={deletingIds}
+      usedFaces={folders.map(f => f.face)} onOpen={openFromSide} onCreate={createFolder}
+      onTool={name => { if (inDrawer) setDrawer(false); tool(name); }} />
+  );
+
   const retry = (job, files) => {
     if (job.kind === 'drive_up') {
       request('jobs/' + encodeURIComponent(job.id) + '/retry', 'POST', {}).then(library.accept, report);
@@ -443,14 +483,27 @@ export default function App() {
     <div className="stage">
       <div className="shell">
         <header className="top">
-          <button className="brand press" onClick={() => { setOpenId(null); setTab('folders'); }} aria-label="Về trang chính">
-            <img src={art('f-happy')} alt="" width="36" height="36" />
-            <span>img<b>.chip</b></span>
-          </button>
+          <div className="top-start">
+            <button className="icon-btn press menu-btn" onClick={() => setDrawer(true)} aria-label="Thư mục và công cụ" aria-haspopup="dialog"
+              aria-expanded={drawer}><MenuIcon /></button>
+            <button className="brand press" onClick={() => { setOpenId(null); setTab('folders'); }} aria-label="Về trang chính">
+              <img src={art('f-happy')} alt="" width="36" height="36" />
+              <span>img<b>.chip</b></span>
+            </button>
+          </div>
           <Segmented label="Màn chính" value={tab} onChange={(v) => { setTab(v); if (v === 'queue') setOpenId(null); }}
             options={[{ value: 'folders', label: 'Thư mục' }, { value: 'queue', label: 'Hàng chờ', badge: jobs.length }]} />
+          <div className="top-end">
+            <UploadButton className="btn primary press top-upload" wrapClassName="top-upload-wrap"
+              onDevice={() => pick(mediaAccept(isMusicOpen))} onDrive={openFolder && canDrive ? () => setDriveFolder(openFolder.id) : null}>
+              <UploadIcon /> Tải tệp lên
+            </UploadButton>
+            <input ref={picker} type="file" multiple hidden onChange={e => { if (openFolder) chooseFiles(openFolder.id, e.target.files); e.target.value = ''; }} />
+          </div>
         </header>
 
+        <div className="frame">
+        <aside className="side" aria-label="Thư mục và công cụ">{sidebar(false)}</aside>
         <main className="body">
           {(unsent.length > 0 || maybe.length > 0) && <UnsentNotice unsent={unsent} maybe={maybe} folders={folders} musicFolderId={status?.music_folder_id} loaded={!booting}
             onPick={pickAgain} onDismiss={() => changeNotes(() => [])} />}
@@ -463,10 +516,10 @@ export default function App() {
             <QueueView jobs={jobs} folders={folders} musicFolderId={status?.music_folder_id} onRetry={retry} onClear={dismiss} />
           ) : openFolder ? (
             <FolderView key={openFolder.id} folder={{ ...openFolder, items: library.folderId === openId ? library.items : [] }}
-              loading={library.folderId !== openId} sortKey={sortKey} onRetry={retry} onClear={dismiss} onExport={exportFiles}
+              loading={library.folderId !== openId} sortKey={sortKey} previewOf={previewOf} onRetry={retry} onClear={dismiss} onExport={exportFiles}
               jobs={jobs.filter(j => j.folder_id === openId && j.kind !== 'drive_up')}
               onBack={() => setOpenId(null)} onUpload={files => chooseFiles(openId, files)}
-              onDrive={(status?.gdrive_enabled || status?.gdrive_sa_enabled) && status?.s3_configured ? () => setDriveFolder(openId) : null}
+              onDrive={canDrive ? () => setDriveFolder(openId) : null}
               isMusic={openId === status?.music_folder_id} onLink={openId === status?.music_folder_id && status?.ytdlp_enabled
                 ? () => setMusicDialogs(prev => [...prev, { key: uid(), mode: 'link', folderId: openId }]) : null} refresh={refresh} toast={toast}
               onDeleteFolder={() => deleteFolders([openFolder.id])} folderDeleting={deletingIds.has(openFolder.id)} />
@@ -476,6 +529,7 @@ export default function App() {
           )}
           </div>
         </main>
+        </div>
         <footer className="credit">Made with <span role="img" aria-label="love">♥</span> by chip.vn</footer>
       </div>
       {dialog && toBody(<Overlay key={dialog.key} className="music-overlay" label={dialog.mode === 'link' ? 'Thêm nhạc từ link' : 'Chọn nhạc'} onCancel={closeMusic}>
@@ -491,6 +545,7 @@ export default function App() {
           hasDefaults={Boolean(status?.gdrive_upload_default_image || status?.gdrive_upload_default_video)}
           onSend={sendToDrive} onCancel={() => setDriveExport(null)} />
       </Overlay>)}
+      {drawer && toBody(<Drawer onClose={() => setDrawer(false)}>{sidebar(true)}</Drawer>)}
       <Toasts toasts={toasts} />
     </div>
   );
@@ -626,6 +681,74 @@ function FoldersView({ booting, folders, jobs, onOpen, onCreate, usedFaces, onDe
   );
 }
 
+// The sidebar: every folder with its mascot (busy ones at work), the tools, and a folder created in place.
+function Sidebar({ folders, jobs, openId, booting, deleting, usedFaces, onOpen, onCreate, onTool }) {
+  const [creating, setCreating] = useState(false);
+  return (
+    <div className="side-inner">
+      <h2 className="side-title" id="side-folders">Thư mục</h2>
+      <ul className="side-list" aria-labelledby="side-folders">
+        {booting && Array.from({ length: 3 }, (_, i) => <li key={i}><div className="side-item skel"><span className="side-face shimmer" /><span className="skel-line shimmer" /></div></li>)}
+        {folders.map(f => {
+          const going = deleting.has(f.id);
+          const busy = going || jobs.some(j => j.folder_id === f.id && j.kind !== 'drive_up' && ['queued', 'uploading', 'processing'].includes(j.status));
+          const active = f.id === openId;
+          return (
+            <li key={f.id}>
+              <button className={'side-item press' + (active ? ' active' : '')} aria-current={active ? 'page' : undefined} disabled={going}
+                onClick={() => onOpen(f.id)}>
+                <img key={busy ? 'busy' : 'idle'} className={'side-face swap' + (busy ? ' working' : '')} src={art(busy ? 'w-focus' : 'f-' + f.face)} alt="" width="32" height="32" />
+                <span className="side-name">{f.name}</span>
+                {f.item_count > 0 && <span className="side-count" aria-label={`${f.item_count} tệp`}>{f.item_count}</span>}
+              </button>
+            </li>
+          );
+        })}
+        <li>
+          {creating
+            ? <NewFolderRow used={usedFaces} onDone={name => { setCreating(false); if (name) onCreate(name); }} />
+            : <button className="side-item side-new press" onClick={() => setCreating(true)} disabled={booting}><span className="side-icon"><PlusIcon /></span>Thư mục mới</button>}
+        </li>
+      </ul>
+      <h2 className="side-title" id="side-tools">Công cụ</h2>
+      <ul className="side-list" aria-labelledby="side-tools">
+        <li><button className="side-item press" onClick={() => onTool('clean')}><span className="side-icon"><SparkIcon /></span>Gỡ watermark AI</button></li>
+        <li><button className="side-item press" onClick={() => onTool('reel')}><span className="side-icon"><MusicIcon /></span>Thêm nhạc Reels</button></li>
+        <li><span className="side-item soon" aria-disabled="true"><span className="side-icon"><PlusIcon /></span>Công cụ khác<span className="soon-tag">Sắp có</span></span></li>
+      </ul>
+    </div>
+  );
+}
+
+function NewFolderRow({ onDone, used }) {
+  const [name, setName] = useState('');
+  const face = faceFor(name || 'mới', used);
+  return (
+    <form className="side-item side-form" onSubmit={(e) => { e.preventDefault(); onDone(name.trim()); }}>
+      <img key={face} className="side-face pop" src={art('f-' + face)} alt="" width="32" height="32" />
+      <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Tên thư mục" maxLength={120}
+        onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onDone(''); } }} onBlur={() => !name.trim() && onDone('')} aria-label="Tên thư mục mới" />
+    </form>
+  );
+}
+
+// The sidebar on a narrow screen: a modal panel from the left (focus kept inside, Escape or a tap outside closes it).
+function Drawer({ onClose, children }) {
+  const [closing, exit] = useExit();
+  const close = useCallback(() => exit(onClose), [exit, onClose]);
+  return (
+    <Overlay label="Thư mục và công cụ" className="drawer-overlay" closing={closing} onCancel={close}>
+      <div className="drawer">
+        <div className="drawer-head">
+          <span className="brand"><img src={art('f-happy')} alt="" width="32" height="32" /><span>img<b>.chip</b></span></span>
+          <button className="icon-btn press" onClick={close} aria-label="Đóng"><CloseIcon /></button>
+        </div>
+        {children}
+      </div>
+    </Overlay>
+  );
+}
+
 function NewFolderCard({ onDone, used }) {
   const [name, setName] = useState('');
   const face = faceFor(name || 'mới', used);
@@ -658,8 +781,10 @@ function UploadButton({ className, wrapClassName = '', up, onDevice, onDrive, ch
   );
 }
 
-function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, refresh, toast, onDeleteFolder, folderDeleting, isMusic, onLink, onDrive, onExport }) {
+function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading, sortKey, previewOf, refresh, toast, onDeleteFolder, folderDeleting, isMusic, onLink, onDrive, onExport }) {
   const [view, setView] = useState(() => localStorage.getItem('view') || 'grid');
+  // «Tất cả / Ảnh / Reels»: starts at «Tất cả» in every folder (the view is keyed by folder).
+  const [filter, setFilter] = useState('all');
   const [selecting, setSelecting] = useState(false);
   const [sel, setSel] = useState(() => new Set());
   const [drag, setDrag] = useState(false);
@@ -673,8 +798,16 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
 
   const toggle = (id) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   // Upload cards and images newest first, as the grid shows them; a selection keeps this order, so a ZIP lists them the same way.
-  const shown = [...jobs.map((j) => ({ k: sortKey(j), j })), ...folder.items.map((it) => ({ k: sortKey(it), it }))]
+  const counts = filterCounts(folder.items, jobs);
+  const visibleItems = folder.items.filter(it => matchesFilter(it, filter));
+  const shown = [...jobs.filter(j => matchesFilter(j, filter)).map((j) => ({ k: sortKey(j), j })), ...visibleItems.map((it) => ({ k: sortKey(it), it }))]
     .sort((a, b) => b.k.localeCompare(a.k));
+  // A filter hides cards: the selection keeps only what stays in view, so an action never touches a hidden file.
+  const changeFilter = next => {
+    setFilter(next);
+    const keep = new Set(folder.items.filter(it => matchesFilter(it, next)).map(it => it.id));
+    setSel(s => new Set([...s].filter(id => keep.has(id))));
+  };
   const selected = shown.flatMap(({ it }) => (it && sel.has(it.id) ? [it] : []));
   const exitSelect = () => { setSelecting(false); setSel(new Set()); };
 
@@ -762,10 +895,11 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
           <img src={art('f-' + folder.face)} alt="" width="40" height="40" className="crumb-face" />
           <div>
             <h1>{folder.name}</h1>
-            <p className="muted">{loading ? 'Đang tải…' : `${folder.items.length} tệp${pending.length ? ` · ${pending.length} đang xử lý` : ''}`}</p>
+            <p className="muted folder-stats">{loading ? 'Đang tải…' : folderSummary(folder.items.length, jobs)}</p>
           </div>
         </div>
         <div className="tools">
+          {!loading && counts.all > 0 && <div className="filter-wrap"><Segmented small label="Lọc tệp" value={filter} onChange={changeFilter} options={filterOptions(counts)} /></div>}
           <Segmented small label="Kiểu xem" value={view} onChange={setView}
             options={[{ value: 'grid', label: <GridIcon />, ariaLabel: 'Lưới' }, { value: 'list', label: <ListIcon />, ariaLabel: 'Danh sách' }]} />
           {folder.items.length > 0 && (
@@ -777,15 +911,14 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
             <button className="icon-btn danger press" aria-label={folderDeleting ? 'Đang xoá thư mục' : 'Xoá thư mục'} onClick={askDeleteFolder} disabled={folderDeleting}><TrashIcon /></button>
           ))}
           {onLink && <button className="btn press" onClick={onLink}>Nhập từ link</button>}
-          <UploadButton className="btn primary press upload-inline" wrapClassName="upload-inline-wrap" onDevice={() => input.current.click()} onDrive={onDrive}><UploadIcon /> <span className="hide-sm">Tải lên</span></UploadButton>
           <input ref={input} type="file" accept={mediaAccept(isMusic)} multiple hidden onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }} />
         </div>
       </div>
 
       {selecting && (
         <div className="select-row">
-          <CheckAll total={folder.items.length} chosen={sel.size} onChange={(all) => setSel(all ? new Set(folder.items.map((i) => i.id)) : new Set())} />
-          <span className="muted">{sel.size} / {folder.items.length} tệp</span>
+          <CheckAll total={visibleItems.length} chosen={sel.size} onChange={(all) => setSel(all ? new Set(visibleItems.map((i) => i.id)) : new Set())} />
+          <span className="muted">{sel.size} / {visibleItems.length} tệp</span>
         </div>
       )}
 
@@ -801,7 +934,8 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
         </button>
       ) : (
         <div className={view === 'grid' ? 'thumb-grid' : 'thumb-list'}>
-          {shown.map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} isMusic={isMusic} onRetry={onRetry} onClear={onClear} /> : (
+          {!shown.length && <p className="muted filter-empty">Không có tệp nào trong mục này.</p>}
+          {shown.map(({ j, it }, i) => (j ? <JobCard key={j.id} job={j} preview={previewOf(j)} isMusic={isMusic} onRetry={onRetry} onClear={onClear} /> : (
             <ThumbCard key={it.id} item={it} i={i} enter={firstItems.current?.has(it.id)} selecting={selecting} checked={sel.has(it.id)}
               onClick={() => (selecting ? toggle(it.id) : setPreview(it))} onCheck={() => { setSelecting(true); toggle(it.id); }}
               onDownload={() => download([it])} onRename={() => setModal({ type: 'rename', items: [it] })} onDelete={() => setModal({ type: 'delete', items: [it] })} />
@@ -816,13 +950,19 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
       )}
       {toBody(<div className={'bulk-bar' + (selecting && sel.size ? ' show' : '')} aria-hidden={!(selecting && sel.size)} inert={!(selecting && sel.size)}
         onFocus={(e) => { if (!(selecting && sel.size)) e.target.blur(); }}>
-        <span><b>{sel.size}</b> tệp đã chọn</span>
+        <span className="bulk-count"><b>{sel.size}</b> đã chọn</span>
+        <button className="bulk-clear press hide-sm" onClick={exitSelect}>Bỏ chọn</button>
         <div className="bulk-actions">
           <button className="btn primary press" aria-label={selected.length > 1 ? `Tải ZIP ${selected.length} tệp` : 'Tải về'} onClick={() => download(selected)}
             disabled={zipping}><DownloadIcon /> <span className="hide-sm">{selected.length > 1 ? 'Tải ZIP' : 'Tải về'}</span></button>
-          {onExport && <button className="btn press" aria-label="Lên Drive" onClick={() => onExport(selected)}><DriveIcon /> <span className="hide-sm">Lên Drive</span></button>}
-          <button className="btn press" aria-label="Đổi tên" onClick={() => setModal({ type: 'rename', items: selected })}><EditIcon /> <span className="hide-sm">Đổi tên</span></button>
+          {onExport && <button className="btn press wide-only" aria-label="Lên Drive" onClick={() => onExport(selected)}><DriveIcon /> <span className="hide-sm">Lên Drive</span></button>}
+          <button className="btn press wide-only" aria-label="Đổi tên" onClick={() => setModal({ type: 'rename', items: selected })}><EditIcon /> <span className="hide-sm">Đổi tên</span></button>
           <button className="btn danger press" aria-label="Xoá" onClick={() => setModal({ type: 'delete', items: selected })}><TrashIcon /> <span className="hide-sm">Xoá</span></button>
+          <BulkMore actions={[
+            onExport && { label: 'Lên Drive', icon: <DriveIcon />, run: () => onExport(selected) },
+            { label: 'Đổi tên', icon: <EditIcon />, run: () => setModal({ type: 'rename', items: selected }) },
+            { label: 'Bỏ chọn', icon: <CloseIcon />, run: exitSelect },
+          ].filter(Boolean)} />
         </div>
       </div>)}
 
@@ -838,11 +978,29 @@ function FolderView({ folder, jobs, onBack, onUpload, onRetry, onClear, loading,
   );
 }
 
-function SmartImg({ src, alt }) {
+// fit="contain" (videos): the whole frame shows, over a blurred copy of itself, so a vertical Reel keeps its subject.
+// The actions that do not fit the selection bar of a phone, in a «…» menu that opens upwards.
+function BulkMore({ actions }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef(null);
+  const run = action => () => { trigger.current?.focus(); setOpen(false); action(); };
+  return (
+    <div className="menu-wrap narrow-only" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
+      onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); trigger.current?.focus(); } }}>
+      <button ref={trigger} className="btn press" aria-label="Thêm thao tác" aria-haspopup="true" aria-expanded={open} onClick={() => setOpen(o => !o)}><DotsIcon /></button>
+      {open && <div className="menu up">
+        {actions.map((a, i) => <button key={a.label} className="btn press" autoFocus={i === 0} onClick={run(a.run)}>{a.icon} {a.label}</button>)}
+      </div>}
+    </div>
+  );
+}
+
+function SmartImg({ src, alt, fit = 'cover' }) {
   const [loaded, setLoaded] = useState(() => ready.has(src));
   const [failed, setFailed] = useState(false);
   return (
-    <div className={'thumb-box' + (loaded || failed ? '' : ' shimmer')}>
+    <div className={'thumb-box' + (fit === 'contain' ? ' contain' : '') + (loaded || failed ? '' : ' shimmer')}>
+      {fit === 'contain' && !failed && <img src={src} alt="" aria-hidden="true" className={'pic-backdrop' + (loaded ? ' in' : '')} />}
       {failed ? <span className="tmeta">Chưa tải được ảnh thu nhỏ</span> :
         <img src={src} alt={alt} loading="lazy" decoding="async" className={'pic' + (loaded ? ' in' : '')}
           onLoad={() => { ready.add(src); setLoaded(true); }} onError={() => setFailed(true)} />}
@@ -859,7 +1017,8 @@ function ThumbCard({ item, i, enter, selecting, checked, onClick, onCheck, onDow
     <div className={'thumb-card' + (enter ? ' enter' : '') + (checked ? ' checked' : '') + (menu ? ' menu-open' : '')} style={{ '--i': Math.min(i, 8) }}>
       <button className="thumb-hit press" onClick={onClick} aria-label={selecting ? `Chọn ${item.name}` : `Xem ${item.name}`}
         aria-pressed={selecting ? checked : undefined}>
-        <SmartImg src={item.thumb_url} alt={item.name} />
+        <SmartImg src={item.thumb_url} alt={item.name} fit={item.media === 'video' ? 'contain' : 'cover'} />
+        {item.media === 'video' && <span className="dur" aria-hidden="true"><PlayIcon />{formatTime(item.duration)}</span>}
       </button>
       <label className={'check' + (selecting || checked ? ' on' : '')}>
         <input type="checkbox" checked={checked} onChange={onCheck} aria-label={`Chọn ${item.name}`} /><span />
@@ -867,7 +1026,7 @@ function ThumbCard({ item, i, enter, selecting, checked, onClick, onCheck, onDow
       <div className="thumb-info">
         <div className="tname" title={item.name}>{item.name}</div>
         <div className="tmeta">{mediaInfo(item)} · {fmtBytes(item.size)} · {ago(item.created_at)}</div>
-        {Array.isArray(item.signals) && item.signals.length > 0 && <div className="chips">{item.signals.map((f) => <span key={f} className="chip" title={f}>{signalLabel(f)}</span>)}</div>}
+        {resultLabels(item).length > 0 && <div className="chips">{resultLabels(item).map((l) => <span key={l.key} className="chip ok" title={l.title}>{l.text}</span>)}</div>}
       </div>
       {!selecting && (
         <div className="row-actions">
@@ -894,26 +1053,35 @@ function ThumbCard({ item, i, enter, selecting, checked, onClick, onCheck, onDow
   );
 }
 
-const STAGE = {
-  queued: { art: 'f-sleepy', text: 'Đang chờ tới lượt' },
-  uploading: { art: 'w-insert', text: 'Đang tải lên' },
-  processing: { art: 'w-focus', text: 'Đang gỡ watermark' },
-  done: { art: 'w-done', text: 'Xong' },
-  error: { art: 'f-dizzy', text: 'Lỗi' },
-};
-
-function JobCard({ job, isMusic, onRetry, onClear }) {
+// A file on its way: its own picture (when this device sent it) or its mascot, dimmed, with the real percent or the step on it.
+function JobCard({ job, preview, isMusic, onRetry, onClear }) {
   const st = STAGE[job.status];
+  const state = cardState(job);
+  const [broken, setBroken] = useState(false);
+  const pic = preview && !broken;
+  // What the file is going through (cleaning, mixing music…), shown under the card when the picture shows a percent.
+  const chip = state.tone === 'done' ? 'Xong' : jobLabel({ ...job, stage: undefined, position: undefined });
   return (
     <div className={'thumb-card job ' + job.status}>
-      <div className="thumb-box job-box">
-        <img key={st.art} className="job-face" src={art(st.art)} alt="" width="140" height="140" />
+      <div className={'thumb-box job-box' + (pic ? ' has-pic' : '')}>
+        {pic
+          ? <img className="job-pic" src={preview} alt="" onError={() => setBroken(true)} />
+          : <img key={st.art} className="job-face" src={art(st.art)} alt="" width="140" height="140" />}
+        {state.tone !== 'error' && (
+          <div className="job-overlay">
+            <span className="job-badge">{state.badge}</span>
+            <Bar job={job} />
+          </div>
+        )}
       </div>
       <div className="thumb-info">
         <div className="tname">{job.name}</div>
-        <div className="tmeta">{jobLabel(job)}{progressPercent(job) != null && ` · ${progressPercent(job)}%`}</div>
+        {state.tone === 'error'
+          ? <div className="tmeta">{state.label}</div>
+          : <div className="tmeta">{fmtBytes(job.size)}{state.percent != null && state.badge !== state.label ? ` · ${state.label}` : ''}</div>}
         {job.hdr && <p className="tmeta">Video HDR sẽ được chuyển sang màu chuẩn để hiển thị đúng trên mạng xã hội.</p>}
-        {job.status === 'error' ? <ErrorActions job={job} isMusic={isMusic} onRetry={onRetry} onClear={onClear} /> : <Bar job={job} />}
+        {state.tone === 'error' ? <ErrorActions job={job} isMusic={isMusic} onRetry={onRetry} onClear={onClear} />
+          : chip !== state.badge && <div className="chips"><span className={'chip ' + (state.tone === 'done' ? 'ok' : 'info')}>{chip}</span></div>}
       </div>
     </div>
   );
@@ -942,24 +1110,6 @@ function ErrorActions({ job, isMusic, onRetry, onClear }) {
       <button className="icon-btn danger press" aria-label="Xoá mục lỗi" onClick={() => onClear(job)}><TrashIcon /></button>
     </div>
   );
-}
-
-function jobLabel(job) {
-  if (job.error) return job.error;
-  if (job.kind === 'drive_up') {
-    if (job.status === 'done') return job.stage === 'drive_exists' ? 'Đã có trên Drive, không gửi lại' : 'Đã lên Drive';
-    return job.status === 'queued' ? 'Đang chờ lên Drive' : 'Đang đưa lên Drive';
-  }
-  const phases = {
-    gdrive: 'Đang tải từ Google Drive', waiting_music: 'Đang chờ nhạc', downloading: 'Đang tải nhạc từ link', extracting: 'Đang tách tiếng', measuring: 'Đang đo âm lượng',
-    encoding: 'Đang xuất video', checking: 'Đang kiểm chất lượng', uploading: 'Đang lưu lên S3',
-  };
-  if (phases[job.stage] && job.status !== 'done') return phases[job.stage];
-  if (job.status === 'queued' && job.position) return `Đang chờ · vị trí ${job.position}`;
-  if (job.status === 'uploading' && !job.local) return 'Đang lưu tệp lên S3';
-  if (job.status === 'processing' && job.kind === 'video') return 'Đang lồng nhạc';
-  if (job.status === 'processing' && job.kind === 'extract') return 'Đang nhập nhạc';
-  return STAGE[job.status].text;
 }
 
 function Bar({ job }) {
@@ -1206,4 +1356,8 @@ const TrashIcon = I(<><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l
 const DotsIcon = I(<><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>);
 const CloseIcon = I(<path d="M6 6l12 12M18 6L6 18" />);
 const GridIcon = I(<><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></>);
+const PlayIcon = () => <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1l7 4-7 4z" fill="currentColor" /></svg>;
+const MenuIcon = I(<path d="M4 7h16M4 12h16M4 17h16" />);
+const SparkIcon = I(<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7L19 16z" />);
+const MusicIcon = I(<><path d="M9 18V5l11-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="17" cy="16" r="3" /></>);
 const ListIcon = I(<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" />);
