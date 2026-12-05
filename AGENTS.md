@@ -39,7 +39,7 @@ nội bộ nào được vào repo, image, CI hay log.
 ## Phát triển
 
 - `server/dev.sh`: API ở `127.0.0.1:${API_PORT:-8000}`, moto S3 ở `127.0.0.1:${S3_PORT:-9000}`, Origin `${ORIGIN:-http://localhost:5173}`
-  (Vite proxy `/api` sang API; chạy Vite với cùng `API_PORT` khi API không ở 8000). Lần đầu tự tạo `.venv`. Trạng thái nằm ở `.dev-<API_PORT>/` và được làm mới mỗi lần chạy; stack ở cổng khác
+  (Vite proxy `/api` sang API). Lần đầu tự tạo `.venv`. Trạng thái nằm ở `.dev-<API_PORT>/` và được làm mới mỗi lần chạy; stack ở cổng khác
   không bị đụng. Cổng bận thì script dừng, không tự đổi cổng.
 - `DEV_FAKE_DRIVE=1 server/dev.sh`: Google Drive giả (không mạng, không key thật; tab «Shared Drive» có các drive giả với key sinh lúc chạy, một drive chỉ xem) để thử hộp «Từ Google Drive» và «Lên Drive» (hai thư mục
   mặc định giả cho ảnh và video, tắt bằng `DEV_DRIVE_NO_DEFAULTS=1`); link mẫu ghi trong `server/tools/dev_drive.py`.
