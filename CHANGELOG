@@ -1,3 +1,10 @@
+[0.8.0]
+* Bố cục mới trên máy tính: thanh bên trái có danh sách thư mục (kèm linh vật, số tệp, thư mục đang mở được tô) và «+ Thư mục mới» tạo ngay tại chỗ; nhóm «Công cụ» có «Gỡ watermark AI», «Thêm nhạc Reels» và chỗ chờ «Công cụ khác – Sắp có». Nút «Tải tệp lên» lên góc phải trên. Trên điện thoại, thanh bên mở bằng nút ☰.
+* Đầu thư mục ghi rõ tình trạng (vd «22 tệp · 2 ảnh đang gỡ watermark · 1 tệp đang chờ») và có bộ lọc «Tất cả / Ảnh / Reels» (thêm «Nhạc» ở thư mục nhạc). Đổi bộ lọc thì bỏ chọn các tệp bị ẩn, nên «Tải ZIP», «Xoá» chỉ đụng tệp đang thấy.
+* Ảnh đang xử lý hiện mờ với bước hoặc phần trăm ngay trên ảnh (với ảnh tải lên từ máy đang dùng; tệp từ Drive vẫn hiện linh vật). Video Reel dọc hiện trọn khung trong ô, không còn bị cắt, kèm thời lượng.
+* Thanh thao tác khi chọn tệp có thêm «N đã chọn» và «Bỏ chọn»; trên điện thoại gộp bớt vào nút «…» để không tràn.
+* Màu brand được chuẩn hoá: mọi mã màu gom về bảng token, một kiểu viền focus cho mọi nút và ô nhập, nhãn «xong» đậm hơn để dễ đọc. Không đổi chức năng nào.
+
 [0.7.0]
 * Video lồng nhạc nay xuất đúng chuẩn Reel của Meta để đăng fanpage không bị giật: MP4 H.264 High, 30 hình/giây cố định, khung khoá mỗi 2 giây, màu bt709, âm AAC 48 kHz stereo 192k, phát được ngay khi đang tải (faststart), bỏ metadata.
 * Hình chỉ mã hoá một lần (chất lượng cao, CRF 17, preset slow), nhạc được cắt khớp đúng độ dài hình trong cùng lệnh; video HDR của iPhone được chuyển màu về chuẩn thường.
