@@ -1108,6 +1108,59 @@
             "creationDate": "Sat, 05 Dec 2026 08:45:57 GMT",
             "ts": "Sat, 05 Dec 2026 08:45:57 GMT",
             "publishState": "published"
+        },
+        "0.8.1": {
+            "manifest": {
+                "id": "vn.chip.img",
+                "title": "img.chip",
+                "author": "mydalat",
+                "tagline": "Remove AI watermarks and AI metadata from images",
+                "description": "Internal tool that removes visible AI watermarks (MI-GAN inpainting) and AI provenance metadata (C2PA, EXIF/XMP, IPTC)\nfrom images with [remove-ai-watermarks](https://github.com/wiltodelta/remove-ai-watermarks). Results are stored in an S3 bucket;\noriginals never leave the app's scratch area and are deleted as soon as a job ends.\n",
+                "changelog": "* Nút «Tải tệp lên» (và nút «Tải lên» nổi trên điện thoại) có diện mạo mới: thân kính ám xanh navy với viền ánh cầu vồng mảnh, bên trái là viên kim loại chrome chuyển động nhẹ chứa mũi tên. Viên đứng yên khi nút khuất màn hình, khi chuyển sang tab khác hoặc khi máy bật giảm chuyển động.\n* Các nút khác nhẹ nhàng hơn: nút chính bớt bóng, nút phụ («Chọn», «Dọn», «Xong»…) nền trắng viền mảnh, «Xoá» trên thanh chọn có viền đỏ.\n* Nút đang chờ (Tải ZIP, Xoá thư mục, nhập từ Drive, Lên Drive, gửi nhạc) hiện vòng xoay ngay trên nút thay vì chỉ mờ đi.\n* Chưa cấu hình kho S3 thì nút «Tải tệp lên» bị khoá luôn, không còn bấm được rồi mới báo lỗi.\n",
+                "postInstallMessage": "The app starts without S3 keys and shows \"S3 not configured\" until they are set:\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN S3_ACCESS_KEY=<access key> S3_SECRET_KEY=<secret key>\n```\n\nOptional: importing from public Google Drive links needs a Google Drive API key (Drive API enabled, key restricted to that API):\n\n```\ncloudron env set --app $CLOUDRON-APP-DOMAIN GDRIVE_API_KEY=<api key>\n```\n\nOptional: the Shared Drive service account (`GDRIVE_SA_JSON_B64`) imports with Viewer access; sending files up with «Lên Drive» needs Contributor on the target Shared Drive. Default upload folders are set in `/app/data/env.sh`.\n\nNon-secret settings (endpoint, bucket, limits) live in `/app/data/env.sh`. Restart the app after editing it.\n",
+                "icon": "file://logo.png",
+                "version": "0.8.1",
+                "upstreamVersion": "0.83.2",
+                "healthCheckPath": "/api/health",
+                "httpPort": 8000,
+                "addons": {
+                    "localstorage": {
+                        "sqlite": {
+                            "paths": [
+                                "/app/data/db/app.db"
+                            ]
+                        }
+                    },
+                    "proxyAuth": {},
+                    "scheduler": {
+                        "cleanup": {
+                            "schedule": "17 * * * *",
+                            "command": "/app/pkg/cleanup-tmp.sh"
+                        }
+                    }
+                },
+                "memoryLimit": 1610612736,
+                "manifestVersion": 2,
+                "minBoxVersion": "10.0.0",
+                "tags": [
+                    "image",
+                    "ai",
+                    "privacy"
+                ],
+                "packagerName": "mydalat",
+                "packagerUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "website": "https://github.com/wiltodelta/remove-ai-watermarks",
+                "iconUrl": "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/logo.png",
+                "packageUrl": "https://github.com/mydalat/cloudron-img-chip",
+                "mediaLinks": [
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folder.webp",
+                    "https://raw.githubusercontent.com/mydalat/cloudron-img-chip/main/screenshots/folders.webp"
+                ],
+                "dockerImage": "ghcr.io/mydalat/cloudron-img-chip@sha256:0599b19d3a2e8d605d521698a46afa691441378aa7bad2833548d39c9f9f4ebc"
+            },
+            "creationDate": "Sat, 05 Dec 2026 10:24:59 GMT",
+            "ts": "Sat, 05 Dec 2026 10:24:59 GMT",
+            "publishState": "published"
         }
     }
 }
