@@ -1,3 +1,6 @@
+[0.8.2]
+* Trả bộ nút về như bản 0.8.0: bỏ nút «Tải tệp lên» kiểu kính và viên kim loại, bỏ thay đổi màu nút phụ và vòng xoay trên nút của bản 0.8.1. Bố cục thanh bên, bộ lọc và mọi chức năng giữ nguyên.
+
 [0.8.1]
 * Nút «Tải tệp lên» (và nút «Tải lên» nổi trên điện thoại) có diện mạo mới: thân kính ám xanh navy với viền ánh cầu vồng mảnh, bên trái là viên kim loại chrome chuyển động nhẹ chứa mũi tên. Viên đứng yên khi nút khuất màn hình, khi chuyển sang tab khác hoặc khi máy bật giảm chuyển động.
 * Các nút khác nhẹ nhàng hơn: nút chính bớt bóng, nút phụ («Chọn», «Dọn», «Xong»…) nền trắng viền mảnh, «Xoá» trên thanh chọn có viền đỏ.
