@@ -1,3 +1,9 @@
+[0.8.1]
+* Nút «Tải tệp lên» (và nút «Tải lên» nổi trên điện thoại) có diện mạo mới: thân kính ám xanh navy với viền ánh cầu vồng mảnh, bên trái là viên kim loại chrome chuyển động nhẹ chứa mũi tên. Viên đứng yên khi nút khuất màn hình, khi chuyển sang tab khác hoặc khi máy bật giảm chuyển động.
+* Các nút khác nhẹ nhàng hơn: nút chính bớt bóng, nút phụ («Chọn», «Dọn», «Xong»…) nền trắng viền mảnh, «Xoá» trên thanh chọn có viền đỏ.
+* Nút đang chờ (Tải ZIP, Xoá thư mục, nhập từ Drive, Lên Drive, gửi nhạc) hiện vòng xoay ngay trên nút thay vì chỉ mờ đi.
+* Chưa cấu hình kho S3 thì nút «Tải tệp lên» bị khoá luôn, không còn bấm được rồi mới báo lỗi.
+
 [0.8.0]
 * Bố cục mới trên máy tính: thanh bên trái có danh sách thư mục (kèm linh vật, số tệp, thư mục đang mở được tô) và «+ Thư mục mới» tạo ngay tại chỗ; nhóm «Công cụ» có «Gỡ watermark AI», «Thêm nhạc Reels» và chỗ chờ «Công cụ khác – Sắp có». Nút «Tải tệp lên» lên góc phải trên. Trên điện thoại, thanh bên mở bằng nút ☰.
 * Đầu thư mục ghi rõ tình trạng (vd «22 tệp · 2 ảnh đang gỡ watermark · 1 tệp đang chờ») và có bộ lọc «Tất cả / Ảnh / Reels» (thêm «Nhạc» ở thư mục nhạc). Đổi bộ lọc thì bỏ chọn các tệp bị ẩn, nên «Tải ZIP», «Xoá» chỉ đụng tệp đang thấy.
